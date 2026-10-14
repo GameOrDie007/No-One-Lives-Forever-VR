@@ -154,6 +154,9 @@ param(
     # Restart the script every this many seconds (a soak that keeps playing).
     [double]  $ScriptLoop = 0,
     [string]  $Pos = '',
+    [string]  $HeadWalk = '',
+    [string]  $Pointer = '',
+    [double]  $PointerClickAt = 0,      # with -Pointer: the right trigger pulled once, this many seconds in           # 'mode,x,y' a menu-pointer hit for the right hand (fakehost --pointer)          # 't,x,z;t,x,z;...' the head walks the room (fakehost --head-walk)
     # NO HEADSET: start no fake host, so the game runs as it would with no
     # VR runtime at all (it must still start, flat).
     [switch]  $NoHost
@@ -224,6 +227,8 @@ if ($Trigger)  { $fakeArgs += @('--trigger', $Trigger, '--trigger-at', "$Trigger
 if ($Script)   { $fakeArgs += @('--script', ('"' + (Resolve-Path $Script).Path + '"'), '--script-at', "$ScriptAt") }
 if ($Script -and $ScriptLoop -gt 0) { $fakeArgs += @('--script-loop', "$ScriptLoop") }
 if ($Pos)      { $fakeArgs += @('--pos', $Pos) }
+if ($HeadWalk) { $fakeArgs += @('--head-walk', $HeadWalk) }
+if ($Pointer)  { $fakeArgs += @('--pointer', $Pointer); if ($PointerClickAt -gt 0) { $fakeArgs += @('--pointer-click-at', "$PointerClickAt") } }
 $fake = $null
 if (-not $NoHost) {
     $fake = Start-Process -FilePath 'python' `

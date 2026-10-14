@@ -66,6 +66,8 @@ void VRB_PublishEyeTex(uint32_t nSerial, uint32_t nW, uint32_t nH,
 // the two halves identical - while the HUD in play wants each half centred on
 // its own eye's forward ray. Returns false when there is no live block.
 bool VRB_InMenu();
+// The headset refresh rate the host reports, Hz (0 when unknown or an older host).
+float VRB_DisplayHz();
 // The head's yaw and pitch in degrees, as the host published them. False
 // when there is no live block. Used to world-lock the pause menu.
 bool VRB_HeadYawPitch(float* pYawDeg, float* pPitchDeg);

@@ -33,11 +33,18 @@ import sys
 import time
 
 NAME = "Local\\NOLFVR_SharedState"
-SIZE = 452      # v20: the palm (grip in aim space) and touch sensors appended; left zero here -
+SIZE = 480      # v22: the menu pointer (nPointer[2], fPointer[2][2]) appended
+                # v20: the palm (grip in aim space) and touch sensors appended; left zero here -
                 # no palm pose (the hands use the aim pose) and no touch (the thumb rests)
+                # v21: the headset refresh rate, Hz, appended
 O_HOST_PID = 376
+O_DISPLAY_HZ = 452
+O_AIM_TO_GRIP = 380   # float[2][7]: the palm in each hand's aim frame (x y z qx qy qz qw)
+O_GRIP_VALID = 436    # uint32[2]
 MAGIC = 0x56464C4E
-VERSION = 20
+VERSION = 22
+O_POINTER = 456        # uint32[2]: 0 none, 1 the menu panel, 2 the pause panel
+O_POINTER_XY = 464     # float[2][2]: a fraction of the picture, x right, y down
 
 # Offsets, from VRShared.h. Every field is four bytes with four-byte alignment,
 # which is the whole reason that header forbids anything else - the layout has
@@ -154,6 +161,9 @@ def main():
                     help="sway the head side to side by this many metres at "
                          "0.1 Hz, orientation held fixed. Two captures five "
                          "seconds apart differ only in head position.")
+    ap.add_argument("--head-walk", default=None, metavar="T,X,Z;T,X,Z;...",
+                    help="walk the head through timed floor points (seconds, metres; x right, "
+                         "z back), straight between them, standing height 1.60: room-scale tests")
     ap.add_argument("--pos", default=None,
                     help="fixed head position x,y,z in metres, overriding the "
                          "neck model. Two runs differing ONLY in this prove "
@@ -281,6 +291,15 @@ def main():
     ap.add_argument("--script-loop", type=float, default=0.0, metavar="SECS",
                     help="restart the script every SECS seconds (0 = play once)")
     ap.add_argument("--quiet", action="store_true")
+    # THE MENU POINTER (v22), as the real host would publish it for the RIGHT hand:
+    # MODE,X,Y - mode 1 the menu panel (X,Y a fraction of the left eye's picture),
+    # 2 the pause panel (of the pause overlay). Held for the whole run.
+    ap.add_argument("--pointer", default=None, metavar="MODE,X,Y",
+                    help="publish a menu-pointer hit for the right hand")
+    ap.add_argument("--pointer-click-at", type=float, default=0.0, metavar="SECS",
+                    help="with --pointer: the right trigger pulled for 0.3 s at this time")
+    ap.add_argument("--display-hz", type=float, default=90.0, metavar="HZ",
+                    help="the headset refresh rate to report (the game tells the player above 95)")
     ap.add_argument("--version", type=int, default=VERSION,
                     help="wire version to advertise; 9 is the 13 August client")
     # A HEADSET'S OWN FIELD, SYMMETRIC: half-angles in degrees, horizontal and
@@ -411,6 +430,25 @@ def main():
     put_u32(O_VERSION, version)
     # Our own pid, so the game's host watchdog can be tested by ending this.
     put_u32(O_HOST_PID, os.getpid())
+    put_f(O_DISPLAY_HZ, args.display_hz)
+    if args.pointer:
+        pm, px, py = args.pointer.split(",")
+        put_u32(O_POINTER + 4, int(pm))
+        put_f(O_POINTER_XY + 8, float(px))
+        put_f(O_POINTER_XY + 12, float(py))
+        print("fake host: menu pointer, right hand, mode %s at %s,%s" % (pm, px, py))
+    # A REAL CONTROLLER'S PALM, for desk runs that must place the hands and the
+    # gun as a headset does: NOLFVR_FAKE_PALM="x,y,z,qx,qy,qz,qw" (the host
+    # log's "palm from aim" line), the same for both hands.
+    palm = os.environ.get("NOLFVR_FAKE_PALM", "")
+    if palm:
+        v = [float(t) for t in palm.split(",")]
+        if len(v) == 7:
+            for h in range(2):
+                for k in range(7):
+                    put_f(O_AIM_TO_GRIP + (h * 7 + k) * 4, v[k])
+                put_u32(O_GRIP_VALID + h * 4, 1)
+            print("fakehost: palm from aim %s on both hands" % palm)
     # --ipd 0 makes BOTH EYES ONE POSE, which is the only honest control for
     # "do the two eyes disagree about anything except parallax". Without it a
     # left/right comparison measures parallax and proves nothing.
@@ -490,6 +528,8 @@ def main():
         print("fake host: LEFT STICK held at (%.2f, %.2f), both hands active"
               % stick)
     if static:
+        if args.head_walk:
+            print("fake host: the head walks %s" % args.head_walk)
         print("fake host: STATIC head yaw %.1f pitch %.1f roll %.1f"
               % static)
     else:
@@ -500,6 +540,7 @@ def main():
     seq = 0
     frame = 0
     recentered = False
+    t_world = None      # when the game first reported its screen: the head walk counts from here
     script_said = {}
     t0 = time.perf_counter()
     next_report = t0 + 1.0
@@ -547,6 +588,21 @@ def main():
                 # near geometry moving further than far.
                 px = args.sway * math.sin(t * 0.628)     # 0.1 Hz
                 py, pz = 1.60, -0.10
+            elif args.head_walk:
+                # Times count from the game's first frame (its screen size in
+                # the block), not from this host's start: a level takes a
+                # different time to load on every run.
+                if t_world is None and get_u32(O_SCREEN_W) > 0:
+                    t_world = t
+                    print("fake host: the game is up at %.1f s - the head walk starts counting" % t)
+                tw = (t - t_world) if t_world is not None else -1.0
+                pts = [tuple(float(v) for v in p.split(",")) for p in args.head_walk.split(";") if p.strip()]
+                px, pz = pts[0][1], pts[0][2]
+                for (ta, xa, za), (tb, xb, zb) in zip(pts, pts[1:]):
+                    if tw >= ta:
+                        f = 1.0 if tb <= ta else min(1.0, (tw - ta) / (tb - ta))
+                        px, pz = xa + (xb - xa) * f, za + (zb - za) * f
+                py = 1.60
             elif args.pos:
                 px, py, pz = args.pos
             else:
@@ -577,6 +633,15 @@ def main():
                     held = args.buttons if ph < 0.5 else 0
                 for h in btn_hands:
                     put_u32(O_HANDS + h * H_STRIDE + H_BUTTONS, held)
+            # THE MENU POINTER: the right hand tracking with its grip held (the
+            # pointer shows), and its trigger pulled once at --pointer-click-at.
+            if args.pointer:
+                el = time.perf_counter() - t0
+                bits = 2                                   # VRBTN_GRIP
+                if args.pointer_click_at > 0.0 and args.pointer_click_at <= el < args.pointer_click_at + 0.3:
+                    bits |= 1                              # VRBTN_TRIGGER
+                put_u32(O_HANDS + 1 * H_STRIDE + H_ACTIVE, 1)
+                put_u32(O_HANDS + 1 * H_STRIDE + H_BUTTONS, bits)
             if args.trigger:
                 on = (time.perf_counter() - t0) >= args.trigger_at
                 for h in {"left": (0,), "right": (1,), "both": (0, 1)}[args.trigger]:

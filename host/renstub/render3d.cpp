@@ -165,6 +165,17 @@ namespace
 	// b7: how far a WATER face's own texture has scrolled down, in repeats.
 	ID3D11Buffer* g_pCBWater = nullptr;
 	float g_fWaterFlow = 0.0f;		// texture repeats per second, downward
+	// THE POINT BOTH EYES REFLECT FROM. The environment map is looked up
+	// along the reflection of the line from the eye to each pixel, so the two
+	// eyes, 6 cm apart, put a bright streak in different places, and on a
+	// shiny surface the shine sat in one eye and not the other. The map is a
+	// fake, not a mirror, so both eyes use the point between them: this pass's
+	// eye moved half the eye spacing toward the other eye. +StubEnvCentreEye 0
+	// goes back to each eye's own position.
+	int   g_bEnvCentreEye = 1;
+	float g_fEnvEye[3] = { 0.0f, 0.0f, 0.0f };
+	float g_fEyeSeen[2][3] = { { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } };
+	int   g_bEyeSeen[2] = { 0, 0 };
 	std::map<std::string, ID3D11ShaderResourceView*> g_EnvByName;
 	// The environment map for a texture NAME, from its file's command string;
 	// cached, nullptr when the file names none.
@@ -8472,7 +8483,7 @@ static void EnvDraw(size_t b, const float* pQuat, const float* pPos)
 	for (int pass = 0; pass < 2; ++pass)
 	{
 		const float e[16] = { er[0], er[1], er[2], fRepU, eu[0], eu[1], eu[2], fRepV,
-							  pPos ? pPos[0] : 0.0f, pPos ? pPos[1] : 0.0f, pPos ? pPos[2] : 0.0f, bMod ? 1.0f : 0.0f,
+							  g_fEnvEye[0], g_fEnvEye[1], g_fEnvEye[2], bMod ? 1.0f : 0.0f,
 							  bPan ? 1.0f : 0.0f, fPanV, bMod ? g_fEnvContrast : g_fEnvScale, pass == 0 ? 1.0f : 0.0f };
 		D3D11_MAPPED_SUBRESOURCE em{};
 		if (SUCCEEDED(g_pCtx->Map(g_pCBEnv, 0, D3D11_MAP_WRITE_DISCARD, 0, &em)))
@@ -8578,7 +8589,7 @@ static void ModelEnvDraw(const MeshRun& run)
 	if (!pEnv || !g_pCBEnv || !g_pBlendEnvLerp || !run.pSRV) return;
 	float er[3], eu[3], ef[3];
 	QuatBasis(g_fLastQuat, er, eu, ef);
-	const float* p = g_fLastPos;
+	const float* p = g_fEnvEye;
 	for (int pass = 0; pass < 2; ++pass)
 	{
 		const float e[16] = { er[0], er[1], er[2], 0.0f, eu[0], eu[1], eu[2], 0.0f,
@@ -8807,6 +8818,31 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 				   int nLeft, int nTop, int nRight, int nBottom,
 				   const float* pTan4, int nEye, int bInterface)
 {
+	if (pPos)
+	{
+		g_fEnvEye[0] = pPos[0]; g_fEnvEye[1] = pPos[1]; g_fEnvEye[2] = pPos[2];
+		if (!bInterface && (nEye == 0 || nEye == 1))
+		{
+			g_fEyeSeen[nEye][0] = pPos[0]; g_fEyeSeen[nEye][1] = pPos[1]; g_fEyeSeen[nEye][2] = pPos[2];
+			g_bEyeSeen[nEye] = 1;
+			if (g_bEnvCentreEye && g_bEyeSeen[0] && g_bEyeSeen[1] && pQuat)
+			{
+				// Half the spacing, along this pass's own right axis, toward
+				// the other eye. The spacing comes from the last positions of
+				// both eyes; the direction from this pass, so a turning head
+				// never puts the point off to one side.
+				float d[3];
+				for (int a = 0; a < 3; ++a) d[a] = g_fEyeSeen[1][a] - g_fEyeSeen[0][a];
+				const float fHalf = 0.5f * sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+				float er[3], eu[3], ef[3];
+				QuatBasis(pQuat, er, eu, ef);
+				const float fSide = (d[0] * er[0] + d[1] * er[1] + d[2] * er[2]) >= 0.0f ? 1.0f : -1.0f;
+				const float fToward = (nEye == 0 ? 1.0f : -1.0f) * fSide;
+				if (fHalf < 20.0f)
+					for (int a = 0; a < 3; ++a) g_fEnvEye[a] = pPos[a] + er[a] * fHalf * fToward;
+			}
+		}
+	}
 	// THE PASS'S OWN CAMERA, every 90 passes: a still scene drifted at the
 	// desk with the scene camera, the head and every object static (the
 	// club, 21 September), so what each pass is actually handed is logged.
@@ -9566,7 +9602,7 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 		float er[3], eu[3], ef[3];
 		QuatBasis(pQuat, er, eu, ef);
 		const float e[16] = { er[0], er[1], er[2], g_fEnvCoord, eu[0], eu[1], eu[2], 0,
-							  pPos ? pPos[0] : 0.0f, pPos ? pPos[1] : 0.0f, pPos ? pPos[2] : 0.0f, 0,
+							  g_fEnvEye[0], g_fEnvEye[1], g_fEnvEye[2], 0,
 							  0.0f, ScrollPhase(-g_fEnvPan, g_fNowSec), g_fEnvScale, 0.0f };
 		D3D11_MAPPED_SUBRESOURCE em{};
 		if (SUCCEEDED(g_pCtx->Map(g_pCBEnv, 0, D3D11_MAP_WRITE_DISCARD, 0, &em)))
@@ -16573,6 +16609,7 @@ void R3D_SetFog(int b) { g_bFogAllow = b; g_bFogDirty = 1; }
 void R3D_SetSkinNamePeriod(int n) { g_nSkinNamePeriod = n; }
 void R3D_SetSkySkip(const char* psz) { strncpy(g_szSkySkip, psz ? psz : "", sizeof g_szSkySkip - 1); }
 void R3D_SetWaterFlowAny(int b) { g_bWaterFlowAny = b; }
+void R3D_SetEnvCentreEye(int b) { g_bEnvCentreEye = b; }
 void R3D_SetWaterBias(int n) { g_nWaterBias = n; }
 void R3D_SetVolumeVisible(int b) { g_bVolumeVisible = b; }
 void R3D_SetSkyInGlass(int b) { g_bSkyInGlass = b; }

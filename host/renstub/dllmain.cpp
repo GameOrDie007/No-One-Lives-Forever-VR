@@ -400,6 +400,7 @@ namespace
 	long  g_nDumpMax = 1;	// armed dumps allowed in a run - see StubDumpMax
 	long  g_nMaxFps = 90;	// frame CAP: NOLF's game speed is proportional to it
 	int   g_bSyncHost = 1;	// pace the game to the HOST's frame tick when it is live
+	int   g_bMatchRefresh = 0;	// +StubMatchRefresh 1: the cap rises to the headset's rate
 	float g_fProbeStep = 0.1f;	// degrees between them
 	int  g_bTexDumpedAll = 0;
 	volatile LONG g_nFadeBlits = 0;
@@ -3674,7 +3675,16 @@ static void  __cdecl s_SwapBuffers(uint32_t)      { SLOT(20);
 		// A host that stops ticking is given a frame and a half, then the cap
 		// below takes over as before. +StubSyncHost 0 restores the old cap.
 		bool bSynced = false;
-		if (g_bSyncHost && g_nMaxFps > 0 && VRB_Live())
+		// MATCH HEADSET REFRESH RATE: the cap is the headset's rate when that
+		// is higher. The game measures its own frame time, so its speed holds
+		// (measured: 144 frames a second, animation and weapons at real speed).
+		long nMaxFps = g_nMaxFps;
+		if (g_bMatchRefresh && nMaxFps > 0)
+		{
+			const float fHz = VRB_DisplayHz();
+			if (fHz > (float)nMaxFps && fHz < 400.0f) nMaxFps = (long)(fHz + 0.5f);
+		}
+		if (g_bSyncHost && nMaxFps > 0 && VRB_Live())
 		{
 			uint32_t nHost = 0;
 			if (VRB_HostFrame(&nHost))
@@ -3685,7 +3695,7 @@ static void  __cdecl s_SwapBuffers(uint32_t)      { SLOT(20);
 				static double   s_fWaitMs = 0.0;
 				bSynced = true;
 				LARGE_INTEGER l0; QueryPerformanceCounter(&l0);
-				const LONGLONG llLimit = (qF.QuadPart * 3) / (2 * g_nMaxFps);
+				const LONGLONG llLimit = (qF.QuadPart * 3) / (2 * nMaxFps);
 				if (s_bHaveHost && nHost == s_nLastHost)
 				{
 					for (;;)
@@ -3712,12 +3722,12 @@ static void  __cdecl s_SwapBuffers(uint32_t)      { SLOT(20);
 						s_nLate, s_nTimedOut);
 			}
 		}
-		if (!bSynced && g_nMaxFps > 0)
+		if (!bSynced && nMaxFps > 0)
 		{
 			static LARGE_INTEGER s_liFreq = { 0 };
 			static LARGE_INTEGER s_liNext = { 0 };
 			if (!s_liFreq.QuadPart) QueryPerformanceFrequency(&s_liFreq);
-			const LONGLONG llBudget = s_liFreq.QuadPart / g_nMaxFps;
+			const LONGLONG llBudget = s_liFreq.QuadPart / nMaxFps;
 			LARGE_INTEGER li; QueryPerformanceCounter(&li);
 			if (!s_liNext.QuadPart) s_liNext.QuadPart = li.QuadPart;
 			s_liNext.QuadPart += llBudget;
@@ -6181,6 +6191,7 @@ BOOL APIENTRY DllMain(HMODULE hSelf, DWORD nReason, LPVOID)
 		CmdLineStr("StubModelProbe", szProbe, sizeof szProbe);
 		{ char szSkySkip[64] = ""; CmdLineStr("StubSkySkip", szSkySkip, sizeof szSkySkip); R3D_SetSkySkip(szSkySkip); }
 		R3D_SetWaterFlowAny(CmdLineInt("StubWaterFlowAny", 0));
+		R3D_SetEnvCentreEye(CmdLineInt("StubEnvCentreEye", 1));
 		R3D_SetWaterBias(CmdLineInt("StubWaterBias", 0));
 		R3D_SetVolumeVisible(CmdLineInt("StubVolumeVisible", 0));
 		R3D_SetSkyInGlass(CmdLineInt("StubSkyInGlass", 0));
@@ -6333,6 +6344,7 @@ BOOL APIENTRY DllMain(HMODULE hSelf, DWORD nReason, LPVOID)
 	g_nDumpMax = CmdLineInt("StubDumpMax", 1);
 	g_nMaxFps  = CmdLineInt("StubMaxFps", 90);
 	g_bSyncHost = CmdLineInt("StubSyncHost", 1);
+	g_bMatchRefresh = CmdLineInt("StubMatchRefresh", 0);
 	g_bGpuEyeCopy = CmdLineInt("StubGpuEyeCopy", 1);
 	g_bWatchdog = CmdLineInt("StubWatchdog", 1);
 	g_nPresentEvery = CmdLineInt("StubPresentEvery", 0);

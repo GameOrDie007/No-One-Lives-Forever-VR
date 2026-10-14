@@ -66,7 +66,7 @@
 #
 # Set any two of those without the third and the result is worse than doing
 # none of them. That is what 14 degrees of eye divergence looked like.
-param([string]$Minutes = '60', [int]$LagMs = 0, [double]$FovYScale = 1.0, [int]$ProjMode = 0,
+param([string]$Minutes = '0',[int]$LagMs = 0, [double]$FovYScale = 1.0, [int]$ProjMode = 0,
       [switch]$Native,
       # -Retail: run the RETAIL d3d.ren on purpose, as a control. Without it a
       # run that would have used the retail renderer now STOPS. See the guard
@@ -105,6 +105,14 @@ param([string]$Minutes = '60', [int]$LagMs = 0, [double]$FovYScale = 1.0, [int]$
       # shared block - tools\fakehost.py - so the game's VR paths run at a desk
       # with no headset connected. Everything else is the normal launch.
       [switch]$NoHost,
+      # PLAY ON THE MONITOR, as the original: no headset is looked for, and the
+      # game starts flat at once (the flat launcher Setup makes).
+      [switch]$Flat,
+      # RECORD THE LAUNCH INSTEAD OF RUNNING IT: the host's and the game's
+      # command lines go into this file for host\starter.exe, which starts both
+      # where there is no PowerShell (a compatibility layer on another system).
+      # Nothing is started. Paths under this folder are written as {root}.
+      [string]$WriteStarter = '',
       # Let the host wait up to this many ms for the game's next frame before
       # repeating the last one (0 = off, the default). See vrmain.cpp.
       [double]$FreshWaitMs = 0)
@@ -227,6 +235,33 @@ if (-not (Test-Path -LiteralPath (Join-Path $Root 'game\lithtech.exe'))) {
     Write-Host ''
     exit 1
 }
+# AN OLDER NOLF VR IN THE GAME FOLDER. The release records the VR files it
+# shipped (tools\shipped.sha256, written by make-release). A game folder copied
+# over this one from an older version brings that version's files back, and the
+# game then runs the old version without a word. Say so and stop. A build from
+# source has no such file and is not checked.
+$shippedList = Join-Path $Root 'tools\shipped.sha256'
+if (Test-Path -LiteralPath $shippedList) {
+    $stale = @()
+    foreach ($line in (Get-Content -LiteralPath $shippedList)) {
+        if ($line -notmatch '^\s*([0-9A-Fa-f]{64})\s+(.+?)\s*$') { continue }
+        $want = $Matches[1]; $rel = $Matches[2]
+        $have = Join-Path $Root $rel
+        if (-not (Test-Path -LiteralPath $have)) { continue }
+        if ((Get-FileHash -LiteralPath $have -Algorithm SHA256).Hash -ne $want.ToUpper()) { $stale += $rel }
+    }
+    if ($stale.Count) {
+        Write-Host ''
+        Write-Host 'This folder has files from an older NOLF VR in it:' -ForegroundColor Red
+        foreach ($s in $stale) { Write-Host "  $s" }
+        Write-Host ''
+        Write-Host 'That happens when a game folder from an older version is copied over this one.'
+        Write-Host 'To fix it: run this version''s Setup.bat again. It puts the new files back and'
+        Write-Host 'keeps your saves and settings.'
+        Write-Host ''
+        exit 1
+    }
+}
 if (-not (Test-Path $Exe)) {
     Write-Host 'host\nolfvr.exe is missing - the download is incomplete. Extract the whole zip again.' -ForegroundColor Red
     Write-Host '(Building from source: tools\build-vrhost.ps1.)'
@@ -323,6 +358,25 @@ $menuStereo = if ($MenuMono) { 0 } else { 1 }
 # Named arguments, appended after the positional ten, so neither
 # list can shift the other.
 $hostArgs = @($MinutesInt, $LagMs, $FovYScale, $ProjMode, $same, $mir, $aa, 0, $shared, $menuStereo)
+# ...or from VR Options > Screen and Aim, which saves "Menu size %" (VRMenuSize,
+# of the 3.2 m default) and "Menu distance (cm)" (VRMenuDist) in autoexec.cfg.
+# A switch on the command line wins.
+$menuCfg = Join-Path $Root 'game\autoexec.cfg'
+if (Test-Path -LiteralPath $menuCfg) {
+    $mSize = Select-String -LiteralPath $menuCfg -Pattern '^"VRMenuSize"\s+"([\d.]+)"' | Select-Object -First 1
+    $mDist = Select-String -LiteralPath $menuCfg -Pattern '^"VRMenuDist"\s+"([\d.]+)"' | Select-Object -First 1
+    if ($MenuWidth -le 0 -and $mSize) {
+        $pct = [double]$mSize.Matches[0].Groups[1].Value
+        if ($pct -ge 40 -and $pct -le 200 -and $pct -ne 100) { $MenuWidth = [math]::Round(3.2 * $pct / 100, 3) }
+    }
+    if ($MenuDist -le 0 -and $mDist) {
+        $cm = [double]$mDist.Matches[0].Groups[1].Value
+        if ($cm -ge 60 -and $cm -le 400) { $MenuDist = [math]::Round($cm / 100, 3) }
+    }
+    if ($MenuWidth -gt 0 -or $MenuDist -gt 0) {
+        Write-Host ("MENU SCREEN: {0} m wide at {1} m (VR Options)" -f $(if ($MenuWidth -gt 0) { $MenuWidth } else { 'default' }), $(if ($MenuDist -gt 0) { $MenuDist } else { 'default' }))
+    }
+}
 if ($MenuWidth -gt 0) { $hostArgs += @('--menu-width', $MenuWidth) }
 if ($MenuDist  -gt 0) { $hostArgs += @('--menu-dist',  $MenuDist)  }
 # -MenuAspect 0 presents the whole eye as the panel, the pre-13 September shape.
@@ -339,8 +393,43 @@ if (Test-Path -LiteralPath $specCfg) {
 $specSet = $Set | Where-Object { $_ -match '^\s*VRSpectator\s*=\s*([\d.]+)' } | Select-Object -First 1
 if ($specSet -and $specSet -match '([\d.]+)\s*$') { $spec = [int][double]$Matches[1] }
 $hostArgs += @('--spectator', $(if ($spec -ne 0) { 1 } else { 0 }))
+# ALT+ENTER: the observer view as an ordinary window or covering its monitor.
+# The host remembers the last choice in game\vrobserver.cfg; it starts that way.
+$obsCfg = Join-Path $Root 'game\vrobserver.cfg'
+$obsWin = 0
+if (Test-Path -LiteralPath $obsCfg) {
+    $obsLine = Select-String -LiteralPath $obsCfg -Pattern '^windowed\s+(\d)' | Select-Object -First 1
+    if ($obsLine) { $obsWin = [int]$obsLine.Matches[0].Groups[1].Value }
+}
+# Quoted: -ArgumentList joins the array with spaces and the folder may have some.
+$hostArgs += @('--observer-windowed', $obsWin, '--observer-save', ('"' + $obsCfg + '"'))
+# MATCH HEADSET REFRESH RATE (VR Options > Screen and Aim, saved as
+# VRMatchRefresh): the game runs at the headset's own rate instead of 90, so
+# the host leaves the headset's rate alone and the renderer's cap follows it.
+# Read at launch, so a change applies next start. -Set VRMatchRefresh=1 wins.
+$matchRefresh = 0
+if (Test-Path -LiteralPath $specCfg) {
+    $mrLine = Select-String -LiteralPath $specCfg -Pattern '^"VRMatchRefresh"\s+"([\d.]+)"' | Select-Object -First 1
+    if ($mrLine) { $matchRefresh = [int][double]$mrLine.Matches[0].Groups[1].Value }
+}
+$mrSet = ($Set -split '[;,]') | Where-Object { $_ -match '^\s*VRMatchRefresh\s*=\s*([\d.]+)' } | Select-Object -First 1
+if ($mrSet -and $mrSet -match '([\d.]+)\s*$') { $matchRefresh = [int][double]$Matches[1] }
+if ($matchRefresh -ne 0) {
+    $hostArgs += @('--match-refresh', 1)
+    Write-Host 'REFRESH RATE: the game runs at the headset''s own rate (Match headset refresh rate is on)' -ForegroundColor Green
+}
+$flatReason = 0
 if ($NoHost) {
     Write-Host 'NO HOST: the OpenXR host is not started (-NoHost); something else must provide the shared block.' -ForegroundColor Yellow
+} elseif ($WriteStarter) {
+    $hostLine = '"' + $Exe + '" ' + ($hostArgs -join ' ')
+    $hostLine = $hostLine.Replace($Root + '\', '{root}\')
+    Set-Content -LiteralPath $WriteStarter -Value ('host ' + $hostLine) -Encoding UTF8
+    Write-Host ('STARTER: host line written to ' + $WriteStarter) -ForegroundColor Cyan
+} elseif ($Flat) {
+    $flatReason = 4
+    Remove-Item -LiteralPath (Join-Path $Root 'headset-eye.txt') -Force -ErrorAction SilentlyContinue
+    Write-Host 'Playing on the monitor (the flat launcher). Use the VR launcher to play in the headset.' -ForegroundColor Cyan
 } else {
     # The host reads this from its environment, which it inherits from here.
     $env:NOLFVR_FRESH_WAIT_MS = [string]$FreshWaitMs
@@ -349,6 +438,11 @@ if ($NoHost) {
     # file left by an earlier session must not be mistaken for this one's.
     $eyeFile = Join-Path $Root 'headset-eye.txt'
     Remove-Item -LiteralPath $eyeFile -Force -ErrorAction SilentlyContinue
+    # THE FLAT FALLBACK. With no headset the host writes why into this file and
+    # leaves, and the game is started on the monitor instead (see below).
+    $flatFile = Join-Path $Root 'flat-fallback.txt'
+    Remove-Item -LiteralPath $flatFile -Force -ErrorAction SilentlyContinue
+    $hostArgs += @('--flat-file', ('"' + $flatFile + '"'))
     # A RUNNING STEAMVR IS THE HEADSET THE PLAYER MEANT. A game started from
     # Steam gets XR_RUNTIME_JSON from SteamVR; one started from this folder
     # gets the system's runtime, and on a PC that also streams a Quest that is
@@ -377,9 +471,34 @@ if ($NoHost) {
             }
         }
     }
-    Start-Process -FilePath $Exe -ArgumentList $hostArgs -WorkingDirectory $Root
-    Start-Sleep -Seconds 4
-    for ($i = 0; $i -lt 8 -and -not (Test-Path -LiteralPath $eyeFile); $i++) { Start-Sleep -Milliseconds 500 }
+    $hostProc = Start-Process -FilePath $Exe -ArgumentList $hostArgs -WorkingDirectory $Root -PassThru
+    # Until the headset answers (the eye file) or the host gives up (the flat
+    # file). The host waits up to a minute for a headset to connect, with a
+    # notice on the screen, so this waits as long, and the game starts in the
+    # headset or, with none, on the monitor.
+    $waitSaid = $false
+    for ($i = 0; $i -lt 150 -and -not (Test-Path -LiteralPath $eyeFile) -and -not (Test-Path -LiteralPath $flatFile); $i++) {
+        Start-Sleep -Milliseconds 500
+        if ($hostProc.HasExited) { break }
+        if ($i -eq 8 -and -not $waitSaid) {
+            $waitSaid = $true
+            Write-Host 'Waiting for your VR headset (up to a minute). Connect it now; with none, the game starts on your monitor.' -ForegroundColor Yellow
+        }
+    }
+    # A host that left without a headset and without saying why counts the same.
+    if (-not (Test-Path -LiteralPath $flatFile) -and -not (Test-Path -LiteralPath $eyeFile) -and $hostProc.HasExited) {
+        Set-Content -LiteralPath $flatFile -Value @('reason 3', 'the headset session could not start') -Encoding ascii
+    }
+    if (Test-Path -LiteralPath $flatFile) {
+        $flatLines = @(Get-Content -LiteralPath $flatFile)
+        $flatReason = 3
+        if ($flatLines.Count -ge 1 -and $flatLines[0] -match '^reason\s+(\d)') { $flatReason = [int]$Matches[1] }
+        $flatWhy = if ($flatLines.Count -ge 2) { $flatLines[1] } else { 'the headset did not start' }
+        Write-Host ''
+        Write-Host ("NO HEADSET - playing on the monitor: {0}." -f $flatWhy) -ForegroundColor Yellow
+        Write-Host '  To play in VR, quit, connect the headset, and start the game again.' -ForegroundColor Yellow
+        Write-Host ''
+    }
 }
 
 # THE WORLD RENDERS AT THE HEADSET'S RESOLUTION. The game's screen stays at
@@ -443,7 +562,7 @@ foreach ($pair in @(@('VRShowBody', 'StubBody'), @('StubMirrorBody', 'StubMirror
 # and no movement" while the log showed up=1 and the world rendering normally.
 #
 # You cannot click on a window you cannot see, so this does it.
-Start-Job -ScriptBlock {
+if (-not $WriteStarter) { Start-Job -ScriptBlock {
     $sh = New-Object -ComObject WScript.Shell
     for ($i = 0; $i -lt 40; $i++) {
         Start-Sleep -Milliseconds 500
@@ -452,7 +571,7 @@ Start-Job -ScriptBlock {
             try { $sh.AppActivate($g.Id) | Out-Null } catch {}
         }
     }
-} | Out-Null
+} | Out-Null }
 
 $vars = @()
 if ($HeadAsMouse) {
@@ -610,14 +729,51 @@ if ($At) {
     Write-Host ("STAND AT: {0}" -f $At) -ForegroundColor Green
 }
 
+if ($matchRefresh -ne 0) { $vars += 'StubMatchRefresh=1' }
 $vars += $extraVars
 foreach ($v in $extraVars) { Write-Host "EXTRA: $v" -ForegroundColor Magenta }
 
-if ($vars.Count) {
-    & (Join-Path $PSScriptRoot 'run.ps1') -Set $vars -RenderDll $renderer
-} else {
-    & (Join-Path $PSScriptRoot 'run.ps1') -RenderDll $renderer
+# FLAT: one picture, the HUD and menus laid out for the whole screen, at the
+# monitor's own size (the VR screen is 3840x2076 whatever the monitor is).
+$runSize = @{}
+if ($flatReason) {
+    $vars += @('VRStereo=0', 'StubNativeFrustum=0', 'VRAsymFrustum=0', 'VRCrosshair=0', 'StubStereo2D=0', 'VRStereoIface=0', "VRFlatReason=$flatReason")
+    # The display's own mode, in real pixels: the screen size Windows reports to
+    # this script is shrunk by the display scaling (2560x1440 on a 4K screen at 150%).
+    # The PRIMARY display's current mode (EnumDisplaySettings with no device name).
+    try {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class NolfVrDisplay {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct DEVMODE {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+    public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra; public int dmFields;
+    public int dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+    public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+    public short dmLogPixels; public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+    public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+  }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+  public static int[] Primary() {
+    DEVMODE dm = new DEVMODE(); dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+    return EnumDisplaySettings(null, -1, ref dm) ? new int[] { dm.dmPelsWidth, dm.dmPelsHeight } : new int[] { 0, 0 };
+  }
 }
+'@
+        $wh = [NolfVrDisplay]::Primary()
+        if ($wh[0] -ge 640 -and $wh[1] -ge 480) { $runSize = @{ Width = $wh[0]; Height = $wh[1] } }
+    } catch { }
+}
+
+if ($WriteStarter) { $runSize['WriteStarter'] = $WriteStarter }
+if ($vars.Count) {
+    & (Join-Path $PSScriptRoot 'run.ps1') -Set $vars -RenderDll $renderer @runSize
+} else {
+    & (Join-Path $PSScriptRoot 'run.ps1') -RenderDll $renderer @runSize
+}
+if ($WriteStarter) { exit 0 }
 
 $run = Get-ChildItem (Join-Path $Root 'logs') -Directory -Filter 'vrhost-*' -EA SilentlyContinue |
        Sort-Object Name | Select-Object -Last 1

@@ -5,7 +5,7 @@
     It holds the logs of the most recent sessions and the game's settings file.
     Nothing else: no saves, no game files.
 #>
-param([int]$Sessions = 2)
+param([int]$Sessions = 4)
 
 $ErrorActionPreference = "Stop"
 $pkg  = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -40,6 +40,7 @@ if (Test-Path -LiteralPath $gameLogs) {
 }
 Take ([System.IO.Path]::Combine($game, "autoexec.cfg")) "game\autoexec.cfg"
 Take ([System.IO.Path]::Combine($pkg, "version.txt")) "version.txt"
+Take ([System.IO.Path]::Combine($pkg, "host\GameTome\GameTomeLayer_log.txt")) "host\GameTomeLayer_log.txt"
 
 $desk = [Environment]::GetFolderPath("Desktop")
 $zip  = [System.IO.Path]::Combine($desk, "NOLF-VR-report-$stamp.zip")

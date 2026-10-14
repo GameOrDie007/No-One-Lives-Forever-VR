@@ -262,6 +262,7 @@ void R3D_SetFog(int b);
 void R3D_SetSkinNamePeriod(int n);
 void R3D_SetSkySkip(const char* psz);
 void R3D_SetWaterFlowAny(int b);
+void R3D_SetEnvCentreEye(int b);	// +StubEnvCentreEye: both eyes reflect from the point between them
 void R3D_SetWaterBias(int n);
 void R3D_SetVolumeVisible(int b);
 void R3D_SetSkyInGlass(int b);

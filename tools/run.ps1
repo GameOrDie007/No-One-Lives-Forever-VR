@@ -22,7 +22,10 @@
 param([string[]]$Set = @(), [string]$RezName = 'Modernizer.rez',
       [string]$RenderDll = 'd3d.ren',
       [int]$Width = 3840, [int]$Height = 2076,
-      [string]$Title = 'No One Lives Forever VR')
+      [string]$Title = 'No One Lives Forever VR',
+      # Append the game's command line to this file (play-vr.ps1 -WriteStarter)
+      # instead of starting the game.
+      [string]$WriteStarter = '')
 
 $ErrorActionPreference = 'Stop'
 
@@ -102,6 +105,8 @@ $gameArgs += @('+multiplayer', '0')
 Add-Type -AssemblyName System.Windows.Forms
 $primary = [System.Windows.Forms.Screen]::AllScreens | Where-Object { $_.Primary } |
            Select-Object -First 1
+# A recorded launch runs on another machine: its display is not this one's.
+if ($WriteStarter) { $primary = $null }
 if ($primary) {
     $gameArgs += @('+CardDesc', $primary.DeviceName)
     Write-Host ("display: {0} ({1}x{2})" -f $primary.DeviceName,
@@ -199,6 +204,18 @@ foreach ($s in $Set) {
 # creates can be identified afterwards.
 $before = Get-ChildItem (Join-Path $Game 'logs') -Directory -ErrorAction SilentlyContinue |
           Select-Object -ExpandProperty Name
+
+if ($WriteStarter) {
+    $quoted = foreach ($a in $gameArgs) {
+        $a = [string]$a
+        if ($a -match '\s' -and $a -notmatch '^".*"$') { '"' + $a + '"' } else { $a }
+    }
+    $root = Split-Path $Game -Parent
+    $line = ('"' + (Join-Path $Game 'lithtech.exe') + '" ' + ($quoted -join ' ')).Replace($root + '\', '{root}\')
+    Add-Content -LiteralPath $WriteStarter -Value ('game ' + $line) -Encoding UTF8
+    Write-Host ('STARTER: game line written to ' + $WriteStarter) -ForegroundColor Cyan
+    return
+}
 
 Push-Location $Game
 try {

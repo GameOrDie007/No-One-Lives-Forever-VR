@@ -161,6 +161,9 @@ public:
 
 	XrFovf		EyeFov(int nEye) const { return m_Views[nEye].fov; }
 	float		Ipd() const;
+	// The display rate the runtime is pacing us at, from xrWaitFrame (0 before the first frame).
+	float		DisplayHz() const { return m_FrameState.predictedDisplayPeriod > 0
+										? (float)(1.0e9 / (double)m_FrameState.predictedDisplayPeriod) : 0.0f; }
 
 	// What was last SUBMITTED for an eye: the declared frustum, the orientation
 	// the picture was drawn from, and the part of the image the declaration
@@ -283,6 +286,18 @@ public:
 	// distance are separate because they are not the same complaint: making
 	// it wider makes the text bigger, bringing it closer also makes it
 	// harder to take in at a glance.
+	// THE MENU POINTER needs where the two panels are and how big.
+	const XrPosef&	MenuPose() const	{ return m_MenuPose; }
+	const XrPosef&	PausePose() const	{ return m_PausePose; }
+	bool	MenuAnchored() const		{ return m_bMenuAnchored; }
+	bool	PauseAnchored() const		{ return m_bPauseAnchored; }
+	float	MenuWidth() const			{ return m_fMenuWidth; }
+	int		ChainW() const				{ return m_nWidth; }
+	int		ChainH() const				{ return m_nHeight; }
+	int		OverlayChainW() const		{ return m_nOvlW; }
+	int		OverlayChainH() const		{ return m_nOvlH; }
+	float	PanelScale() const			{ return m_fPanelScale; }
+
 	void	SetMenuPanel(float fWidth, float fDist)
 	{
 		if (fWidth > 0.1f) m_fMenuWidth = fWidth;
@@ -304,6 +319,11 @@ public:
 		m_fClientFovX = fFovX;
 		m_fClientFovY = fFovY;
 	}
+
+	// The Game Tome book: an OpenXR API layer that draws the game's manual in
+	// the player's hand. True while it is open, read from the layer's signal
+	// block; the menu quads stay out of the frame while it is.
+	bool	BookShowing();
 
 private:
 	struct EyeChain
@@ -347,6 +367,14 @@ private:
 	XrPosef			m_PausePose{};
 	bool			m_bPauseAnchored = false;
 	bool			m_bLoggedPauseQuad = false;
+
+	// The book's layer: enabled at instance creation when its folder ships
+	// beside the host, and its signal block, opened once the layer makes it.
+	bool			m_bBookLayer = false;
+	HANDLE			m_hBookMap = nullptr;
+	const volatile long* m_pBook = nullptr;		// the block, read-only
+	double			m_fBookTryMs = -1.0e9;
+	bool			m_bBookWas = false;
 	XrView			m_Views[2]{};
 
 	// The same two eyes located against the HEAD rather than the world: what

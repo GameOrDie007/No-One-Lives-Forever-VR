@@ -143,6 +143,7 @@ namespace
 		g_pShared->fHeadPosY      = pos.y;
 		g_pShared->fHeadPosZ      = pos.z;
 		g_pShared->fIpdMeters     = xr.Ipd();
+		g_pShared->fDisplayHz     = xr.DisplayHz();
 		g_pShared->fFovLeftRad    = fov.angleLeft;
 		g_pShared->fFovRightRad   = fov.angleRight;
 		g_pShared->fFovUpRad      = fov.angleUp;
@@ -229,24 +230,75 @@ namespace
 	}
 }
 
+// --flat-file: where to say there is no headset, so the launcher starts the game
+// FLAT instead (the house rule: no headset, the game still runs, one line says why).
+static const char* g_pszFlatFile = nullptr;
+
 // THE HOST GAVE UP BEFORE THE HEADSET CAME UP: say why, in words a player can
 // act on, and close the game rather than leave its menu drawn flat and
 // stretched on the monitor with no explanation.
+// ...UNLESS THE LAUNCHER ASKED FOR THE FLAT FALLBACK (--flat-file). Then this
+// runs before the game is started: the reason goes in that file, one line, and
+// the launcher starts the game on the monitor instead. No box, nothing closed.
+// The menu panel's picture: rows nY.. of the left eye, nW x nH of nEyeW x nEyeH.
+static struct { bool bValid; int nY, nW, nH, nEyeW, nEyeH; } g_MenuSrc = { false, 0, 0, 0, 0, 0 };
+
+// THE MENU POINTER. Where an aim ray (OpenXR: -Z forward) meets a panel quad
+// (upright, facing +Z, centre at the pose): u across from the left, v down from
+// the top, 0..1 on the panel. False when it points away or misses.
+static bool RayOnPanel(const XrPosef& aim, const XrPosef& panel, float fW, float fH, float& u, float& v)
+{
+	auto Rot = [](const XrQuaternionf& q, float x, float y, float z, float o[3]) {
+		const float cx = q.y * z - q.z * y, cy = q.z * x - q.x * z, cz = q.x * y - q.y * x;
+		const float dx = q.y * cz - q.z * cy, dy = q.z * cx - q.x * cz, dz = q.x * cy - q.y * cx;
+		o[0] = x + 2.0f * (q.w * cx + dx); o[1] = y + 2.0f * (q.w * cy + dy); o[2] = z + 2.0f * (q.w * cz + dz);
+	};
+	float d[3], n[3], r[3], up[3];
+	Rot(aim.orientation, 0.0f, 0.0f, -1.0f, d);
+	Rot(panel.orientation, 0.0f, 0.0f, 1.0f, n);
+	Rot(panel.orientation, 1.0f, 0.0f, 0.0f, r);
+	Rot(panel.orientation, 0.0f, 1.0f, 0.0f, up);
+	const float dn = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
+	if (dn > -1.0e-4f) return false;				// along it, or from behind
+	const float w[3] = { panel.position.x - aim.position.x, panel.position.y - aim.position.y, panel.position.z - aim.position.z };
+	const float t = (w[0] * n[0] + w[1] * n[1] + w[2] * n[2]) / dn;
+	if (t <= 0.0f) return false;
+	const float h[3] = { aim.position.x + d[0] * t - panel.position.x, aim.position.y + d[1] * t - panel.position.y,
+						 aim.position.z + d[2] * t - panel.position.z };
+	u = (h[0] * r[0] + h[1] * r[1] + h[2] * r[2]) / fW + 0.5f;
+	v = 0.5f - (h[0] * up[0] + h[1] * up[1] + h[2] * up[2]) / fH;
+	return true;
+}
+
 static void TellPlayerAndCloseGame(int nReason)
 {
+	if (g_pszFlatFile)
+	{
+		const char* pszWhy = (nReason == 2) ? "no VR headset was found (connect it and start Virtual Desktop, SteamVR or Link first)"
+						   : (nReason == 1) ? "OpenXR could not start (no headset software is the active OpenXR runtime)"
+						   : "the headset session could not start";
+		FILE* fp = nullptr;
+		if (fopen_s(&fp, g_pszFlatFile, "w") == 0 && fp)
+		{
+			fprintf(fp, "reason %d\n%s\n", nReason == 2 ? 2 : nReason == 1 ? 1 : 3, pszWhy);
+			fclose(fp);
+		}
+		Msg("FLAT FALLBACK: %s - the launcher starts the game on the monitor instead", pszWhy);
+		return;
+	}
 	const wchar_t* pszText =
 		(nReason == 2)
 		? L"No One Lives Forever VR could not find a VR headset.\n\n"
 		  L"Connect the headset first: start streaming in Virtual Desktop, or start "
 		  L"SteamVR or Oculus Link, and make sure the headset is awake and on your head.\n\n"
-		  L"Then double-click Play No One Lives Forever VR.bat again. The game will close now."
+		  L"Then start No One Lives Forever VR again. The game will close now."
 		: (nReason == 1)
 		? L"No One Lives Forever VR could not start OpenXR, the standard PC VR interface.\n\n"
 		  L"Install or start your headset's PC software - Virtual Desktop (with its "
 		  L"OpenXR runtime), SteamVR, or the Meta Quest Link app - and make it the "
 		  L"active OpenXR runtime.\n\n"
-		  L"Then double-click Play No One Lives Forever VR.bat again. The game will close now."
-		: L"No One Lives Forever VR could not start the headset session. Collect report.bat saves the "
+		  L"Then start No One Lives Forever VR again. The game will close now."
+		: L"No One Lives Forever VR could not start the headset session. Collect logs.bat, in the VR folder, saves the "
 		  L"logs for a bug report.\n\nThe game will close now.";
 	// The game first, then the message: the box is modal and waits for OK.
 	// Every visible window of the engine's class, not the first FindWindow
@@ -284,7 +336,7 @@ int main(int argc, char** argv)
 			nEvent == CTRL_C_EVENT ? "Ctrl+C" : nEvent == CTRL_BREAK_EVENT ? "Ctrl+Break" : "other");
 		return FALSE; }, TRUE);
 
-	const int nMaxMinutes = (argc > 1) ? atoi(argv[1]) : 60;
+	const int nMaxMinutes = (argc > 1) ? atoi(argv[1]) : 0;
 
 	// Pose lag in ms - how far behind the head the displayed frame is, end to
 	// end. An estimate the player tunes by eye; too low and head roll shears,
@@ -357,10 +409,22 @@ int main(int argc, char** argv)
 	// unless --spectator 0, following the head over --spectator-smooth seconds,
 	// a cut-out --spectator-zoom of the eye wide.
 	int nSpectator = 1;
+	// --match-refresh 1 (VR Options > Screen and Aim > Match headset refresh
+	// rate): the game runs at the headset's own rate, so the headset is not
+	// asked down to 90 Hz.
+	int nMatchRefresh = 0;
+	// ALT+ENTER (the observer view as a window): how it was left, and the file to
+	// remember it in (both from the launcher).
+	int nObserverWindowed = 0;
+	const char* pszObserverSave = nullptr;
 	float fSpecSmooth = 0.35f, fSpecZoom = 0.78f;
 	for (int i = 1; i + 1 < argc; ++i)
 	{
 		if (!strcmp(argv[i], "--spectator"))        nSpectator  = atoi(argv[i + 1]);
+		if (!strcmp(argv[i], "--match-refresh"))    nMatchRefresh = atoi(argv[i + 1]);
+		if (!strcmp(argv[i], "--observer-windowed")) nObserverWindowed = atoi(argv[i + 1]);
+		if (!strcmp(argv[i], "--observer-save"))     pszObserverSave = argv[i + 1];
+		if (!strcmp(argv[i], "--flat-file"))         g_pszFlatFile = argv[i + 1];
 		if (!strcmp(argv[i], "--spectator-smooth")) fSpecSmooth = (float)atof(argv[i + 1]);
 		if (!strcmp(argv[i], "--spectator-zoom"))   fSpecZoom   = (float)atof(argv[i + 1]);
 		if (!strcmp(argv[i], "--menu-width"))  fMenuWidth  = (float)atof(argv[i + 1]);
@@ -433,6 +497,7 @@ int main(int argc, char** argv)
 	const bool bMirror = bWantMirror &&
 		mirror.Create(device.get(), capture.EyeWidth(), capture.EyeHeight(), true);
 	if (bMirror) mirror.CoverWindow(capture.Window());
+	if (bMirror && nObserverWindowed) mirror.SetWindowed(true, capture.Window());
 	if (fSpecSmooth < 0.0f) fSpecSmooth = 0.0f; if (fSpecSmooth > 3.0f) fSpecSmooth = 3.0f;
 	if (fSpecZoom < 0.4f) fSpecZoom = 0.4f; if (fSpecZoom > 1.0f) fSpecZoom = 1.0f;
 	if (bMirror) mirror.SetSpectator(nSpectator != 0, fSpecSmooth, fSpecZoom);
@@ -491,7 +556,10 @@ int main(int argc, char** argv)
 	// one has arrived, and the two sources need different crops, so deciding
 	// this per iteration would use the wrong crop on every repeat.
 	bool bFrameShared = false;
-	const double tEnd = HostLog::NowMs() + nMaxMinutes * 60000.0;
+	// 0 (the launcher's default) is no limit: the loop ends when the game does.
+	// A cap is for timed desk runs only; a player's session must never lose the
+	// headset view after an hour while the game plays on.
+	const double tEnd = (nMaxMinutes > 0) ? HostLog::NowMs() + nMaxMinutes * 60000.0 : 1.0e300;
 	double tNextStat = HostLog::NowMs() + 10000.0;
 
 	while (HostLog::NowMs() < tEnd)
@@ -499,6 +567,30 @@ int main(int argc, char** argv)
 		if (!xr.PumpEvents()) break;
 		if (bMirror && !mirror.Pump()) { Msg("mirror window closed"); break; }
 		if (bMirror) mirror.FollowForeground(capture.Window());
+		// ALT+ENTER, wherever the player is (play, menus, paused), while the game or
+		// its observer view is in front. Read from the keyboard's state rather than
+		// from messages: the keys go to the game's window, not ours. The headset is
+		// not touched; only the desktop window changes.
+		if (bMirror)
+		{
+			static bool s_bAltEnter = false;
+			const bool bNow = (GetAsyncKeyState(VK_MENU) & 0x8000) && (GetAsyncKeyState(VK_RETURN) & 0x8000);
+			const HWND hFg = GetForegroundWindow();
+			if (bNow && !s_bAltEnter && (hFg == capture.Window() || hFg == mirror.Window()))
+			{
+				mirror.SetWindowed(!mirror.Windowed(), capture.Window());
+				if (pszObserverSave)
+				{
+					FILE* fp = nullptr;
+					if (fopen_s(&fp, pszObserverSave, "w") == 0 && fp)
+					{
+						fprintf(fp, "windowed %d\n", mirror.Windowed() ? 1 : 0);
+						fclose(fp);
+					}
+				}
+			}
+			s_bAltEnter = bNow;
+		}
 		if (!capture.IsWindowAlive()) { Msg("game window gone - shutting down"); break; }
 		if (!capture.GameAlive())     { Msg("game process gone - shutting down"); break; }
 		// The game is closing: end the headset view now. Waiting for the window
@@ -659,7 +751,8 @@ int main(int argc, char** argv)
 		if (!bAskedRefresh)
 		{
 			bAskedRefresh = true;
-			xr.RequestRefreshRate(90.0f);
+			if (nMatchRefresh) Msg("display refresh: left as the headset has it (match headset refresh rate is on)");
+			else xr.RequestRefreshRate(90.0f);
 			// Actions must be attached to a live session, so this cannot go
 			// alongside the swapchains.
 			xr.CreateActions();
@@ -1099,6 +1192,13 @@ int main(int argc, char** argv)
 					}
 				}
 
+				// For the menu pointer: which part of the eye the panel shows.
+				if (bMenu)
+				{
+					g_MenuSrc.bValid = true;
+					g_MenuSrc.nY = nSy - nCropY; g_MenuSrc.nW = nSw; g_MenuSrc.nH = nSh;
+					g_MenuSrc.nEyeW = nEyeW; g_MenuSrc.nEyeH = nEyeH;
+				}
 				const double t0 = HostLog::NowMs();
 				// bMenu decides the panel shrink inside the blit. Without it the
 				// blitter cannot tell a menu panel from the world and shrank both.
@@ -1233,6 +1333,51 @@ int main(int argc, char** argv)
 			Msg(bPauseQuad ? "pause menu: up, as a world-anchored quad over the stereo world"
 						   : "pause menu: down");
 		}
+		// THE MENU POINTER: each hand's aim on whichever panel is up, as a
+		// fraction of that panel's own picture (see VRShared.h, v22).
+		if (g_pShared)
+		{
+			for (int h = 0; h < 2; ++h)
+			{
+				uint32_t nHit = 0; float fx = 0.0f, fy = 0.0f;
+				const XrVr::HandState& hs = xr.Hand(h);
+				float u = 0.0f, v = 0.0f;
+				if (hs.bActive && bInMenu && xr.MenuAnchored() && g_MenuSrc.bValid && g_MenuSrc.nW > 0 && g_MenuSrc.nH > 0
+					&& xr.ChainW() > 0 && xr.ChainH() > 0)
+				{
+					const float fW = xr.MenuWidth(), fH = fW * (float)xr.ChainH() / (float)xr.ChainW();
+					if (RayOnPanel(hs.pose, xr.MenuPose(), fW, fH, u, v))
+					{
+						// the panel's picture: the band letterboxed into the chain and
+						// shrunk by the panel scale, as XrVr::SubmitEye draws it
+						const float fA = (float)g_MenuSrc.nW / (float)g_MenuSrc.nH;
+						float vw = (float)xr.ChainW(), vh = vw / fA;
+						if (vh > (float)xr.ChainH()) { vh = (float)xr.ChainH(); vw = vh * fA; }
+						vw *= xr.PanelScale(); vh *= xr.PanelScale();
+						const float cu = (u * xr.ChainW() - ((float)xr.ChainW() - vw) * 0.5f) / vw;
+						const float cv = (v * xr.ChainH() - ((float)xr.ChainH() - vh) * 0.5f) / vh;
+						if (cu >= 0.0f && cu <= 1.0f && cv >= 0.0f && cv <= 1.0f)
+						{
+							nHit = 1;
+							fx = cu * (float)g_MenuSrc.nW / (float)g_MenuSrc.nEyeW;
+							fy = ((float)g_MenuSrc.nY + cv * (float)g_MenuSrc.nH) / (float)g_MenuSrc.nEyeH;
+						}
+					}
+				}
+				else if (hs.bActive && bPauseQuad && xr.PauseAnchored() && xr.OverlayChainW() > 0)
+				{
+					const float fW = xr.MenuWidth(), fH = fW * (float)xr.OverlayChainH() / (float)xr.OverlayChainW();
+					if (RayOnPanel(hs.pose, xr.PausePose(), fW, fH, u, v) && u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f)
+					{
+						nHit = 2; fx = u; fy = v;
+					}
+				}
+				g_pShared->fPointer[h][0] = fx;
+				g_pShared->fPointer[h][1] = fy;
+				g_pShared->nPointer[h] = nHit;
+			}
+		}
+		if (!bInMenu) g_MenuSrc.bValid = false;
 		xr.EndFrame(bHaveImage, bInMenu, bPauseQuad);
 		tStepEnd = HostLog::NowMs();
 

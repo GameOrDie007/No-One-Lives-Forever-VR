@@ -76,6 +76,13 @@ public:
 	// topmost preview does not sit over everything the player alt-tabs to.
 	void	FollowForeground(HWND hGame);
 
+	// ALT+ENTER: the observer view as an ordinary window (true) or covering its
+	// monitor, borderless (false, the default). In a window the game's own
+	// window follows behind it at the same place and size, so the desktop shows
+	// round it like any program's.
+	void	SetWindowed(bool bWindowed, HWND hGame);
+	bool	Windowed() const { return m_bWindowed; }
+
 	// Pumps window messages. False once the user closes it.
 	bool	Pump();
 
@@ -93,6 +100,10 @@ private:
 	bool							m_bVisible = true;
 	bool							m_bAllowTearing = false;
 	bool							m_bCover = false;	// sized to cover the game window
+	bool							m_bWindowed = false;	// Alt+Enter: an ordinary window
+	bool							m_bGameRectSaved = false;
+	RECT							m_rcGameFull = { 0, 0, 0, 0 };	// the game window before any windowing
+	RECT							m_rcWinClient = { 0, 0, 0, 0 };	// the window's client, screen coords, as last followed
 	int								m_nCoverW = 0;
 	int								m_nCoverH = 0;
 	int								m_nEyeW = 0;		// as created, before cover resizing

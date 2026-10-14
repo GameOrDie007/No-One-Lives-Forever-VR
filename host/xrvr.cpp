@@ -235,6 +235,23 @@ namespace
 
 bool XrVr::CreateInstance()
 {
+	// THE BOOK. Its layer ships in GameTome\ beside the host. The loader reads
+	// XR_API_LAYER_PATH at its first call, so it is set before anything else.
+	char szBook[MAX_PATH] = "";
+	{
+		char szExe[MAX_PATH] = "";
+		GetModuleFileNameA(nullptr, szExe, MAX_PATH);
+		char* pSlash = strrchr(szExe, '\\');
+		if (pSlash) *pSlash = 0;
+		sprintf_s(szBook, "%s\\GameTome", szExe);
+		char szJson[MAX_PATH];
+		sprintf_s(szJson, "%s\\GameTomeLayer.json", szBook);
+		if (GetFileAttributesA(szJson) != INVALID_FILE_ATTRIBUTES)
+			SetEnvironmentVariableA("XR_API_LAYER_PATH", szBook);
+		else
+			szBook[0] = 0;
+	}
+
 	// XR_FB_display_refresh_rate is optional: it lets us ASK the runtime to run
 	// at 90 Hz rather than depending on a Virtual Desktop setting the player has
 	// to find. Only request it if the runtime actually advertises it, because
@@ -273,12 +290,42 @@ bool XrVr::CreateInstance()
 	if (!m_bHaveRefreshExt)
 		Msg("note: runtime has no display-refresh-rate extension - the headset rate is whatever it is set to");
 
-	if (XR_FAILED(xrCreateInstance(&ici, &m_Instance)))
+	// Asked for by name only when the loader lists it; if the instance still
+	// will not come up with it, it comes up without it and there is no book.
+	static const char* kBookLayer = "XR_APILAYER_GAMEORDIE_game_tome";
+	m_bBookLayer = false;
+	if (szBook[0])
+	{
+		uint32_t nLayers = 0;
+		xrEnumerateApiLayerProperties(0, &nLayers, nullptr);
+		std::vector<XrApiLayerProperties> lp(nLayers, { XR_TYPE_API_LAYER_PROPERTIES });
+		if (nLayers) xrEnumerateApiLayerProperties(nLayers, &nLayers, lp.data());
+		for (uint32_t i = 0; i < nLayers; ++i)
+			if (strcmp(lp[i].layerName, kBookLayer) == 0) m_bBookLayer = true;
+		if (!m_bBookLayer) Msg("book: GameTome\\ is here but the loader does not list its layer");
+	}
+	if (m_bBookLayer)
+	{
+		ici.enabledApiLayerCount = 1;
+		ici.enabledApiLayerNames = &kBookLayer;
+	}
+
+	XrResult rci = xrCreateInstance(&ici, &m_Instance);
+	if (XR_FAILED(rci) && m_bBookLayer)
+	{
+		Msg("book: the instance would not start with the book's layer (%d) - starting without it", (int)rci);
+		m_bBookLayer = false;
+		ici.enabledApiLayerCount = 0;
+		ici.enabledApiLayerNames = nullptr;
+		rci = xrCreateInstance(&ici, &m_Instance);
+	}
+	if (XR_FAILED(rci))
 	{
 		Msg("FATAL: xrCreateInstance failed. Is the runtime installed and a headset connected?");
 		m_nFail = 1;
 		return false;
 	}
+	Msg("book: %s", m_bBookLayer ? "the Game Tome layer is enabled" : "none (no GameTome folder beside the host)");
 
 	XrInstanceProperties ip{ XR_TYPE_INSTANCE_PROPERTIES };
 	xrGetInstanceProperties(m_Instance, &ip);
@@ -315,7 +362,8 @@ bool XrVr::CreateInstance()
 				L"Waiting for your VR headset through %S.\n\n"
 				L"Put the headset on and start streaming (Virtual Desktop), or start "
 				L"SteamVR or Oculus Link. The game appears in the headset as soon as "
-				L"it connects - this message closes by itself.\n\n"
+				L"it connects - this message closes by itself. With no headset after a "
+				L"minute, the game starts on your monitor instead.\n\n"
 				L"Using a SteamVR headset (Steam Frame, Index, Vive) and this does not "
 				L"say SteamVR? Close the game, start SteamVR first, then start the game.",
 				ip.runtimeName);
@@ -1176,9 +1224,48 @@ void XrVr::UpdateMenuAnchor()
 	}
 }
 
+bool XrVr::BookShowing()
+{
+	if (!m_bBookLayer) return false;
+	if (!m_pBook)
+	{
+		// The layer makes the block when the session starts. Looked for every
+		// two seconds until it is there, then kept.
+		const double now = HostLog::NowMs();
+		if (now - m_fBookTryMs < 2000.0) return false;
+		m_fBookTryMs = now;
+		char szName[96];
+		sprintf_s(szName, "Local\\the author.GameTome.%lu", GetCurrentProcessId());
+		HANDLE h = OpenFileMappingA(FILE_MAP_READ, FALSE, szName);
+		if (!h) return false;
+		const volatile long* p = (const volatile long*)MapViewOfFile(h, FILE_MAP_READ, 0, 0, 540);
+		// magic "GTB1" at 0, the block's size at 4
+		if (!p || (unsigned long)p[0] != 0x31425447ul || (unsigned long)p[1] != 540ul)
+		{
+			if (p) UnmapViewOfFile((LPCVOID)p);
+			CloseHandle(h);
+			return false;
+		}
+		m_hBookMap = h;
+		m_pBook = p;
+		Msg("book: the layer's signal is open (ready %ld)", p[2]);
+	}
+	const bool b = m_pBook[4] != 0;		// showing, at 16
+	if (b != m_bBookWas)
+	{
+		m_bBookWas = b;
+		Msg("book: %s", b ? "open - the menu quad steps aside" : "closed");
+	}
+	return b;
+}
+
 void XrVr::EndFrame(bool bHaveImage, bool bMenu, bool bPauseQuad)
 {
 	if (!m_bRunning) return;
+
+	// The book stands in for the menu while it is open; the layer adds its own
+	// layer on top of whatever is submitted here.
+	const bool bBook = BookShowing();
 
 	// Set again below only when this frame is the world in the eyes; a menu
 	// quad or a frame with no image leaves the spectator on the plain view.
@@ -1211,8 +1298,8 @@ void XrVr::EndFrame(bool bHaveImage, bool bMenu, bool bPauseQuad)
 		XrFrameEndInfo fq{ XR_TYPE_FRAME_END_INFO };
 		fq.displayTime = m_FrameState.predictedDisplayTime;
 		fq.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-		fq.layerCount = 1;
-		fq.layers = qLayers;
+		fq.layerCount = bBook ? 0 : 1;
+		fq.layers = bBook ? nullptr : qLayers;
 
 		// Quad layers are where runtimes differ most. VirtualDesktopXR rejects
 		// per-eye eyeVisibility on them outright - the symptom is a headset
@@ -1509,7 +1596,7 @@ void XrVr::EndFrame(bool bHaveImage, bool bMenu, bool bPauseQuad)
 	// panel where the head was pointing when the pause opened. The compositor
 	// holds it there; nothing in the eye images has to.
 	XrCompositionLayerQuad pq{ XR_TYPE_COMPOSITION_LAYER_QUAD };
-	if (bPauseQuad && layerCount == 1 && m_Ovl.submitted && m_bPauseAnchored)
+	if (bPauseQuad && !bBook && layerCount == 1 && m_Ovl.submitted && m_bPauseAnchored)
 	{
 		pq.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
 		pq.space      = m_Space;
@@ -1930,6 +2017,17 @@ void XrVr::UpdateActions()
 			{
 				hs.aimToGrip = gl.pose;
 				hs.bGripValid = true;
+				// Once per hand: what this controller reports, so a report can be
+				// compared with the other hand and with other controllers.
+				static bool s_bSaidGrip[2] = { false, false };
+				if (!s_bSaidGrip[h])
+				{
+					s_bSaidGrip[h] = true;
+					const XrPosef& g = gl.pose;
+					Msg("%s controller: palm from aim (%.4f %.4f %.4f) m, rotation (%.4f %.4f %.4f %.4f)",
+						h ? "right" : "left", g.position.x, g.position.y, g.position.z,
+						g.orientation.x, g.orientation.y, g.orientation.z, g.orientation.w);
+				}
 			}
 		}
 		{
@@ -2221,9 +2319,12 @@ void XrVr::RequestRefreshRate(float fMaxHz)
 
 	Msg("display refresh: currently %.0f Hz, runtime offers %s Hz", fCurrent, szList);
 
-	if (fBest <= 0.0f || fBest <= fCurrent + 0.5f)
+	// Up to the game's rate, or DOWN to it: the game's time runs at 90 frames
+	// a second, and on a faster headset each of its frames shows for one
+	// refresh or two, unevenly, which judders.
+	if (fBest <= 0.0f || fabs(fBest - fCurrent) < 0.5f)
 	{
-		Msg("  keeping %.0f Hz - nothing better available at or below %.0f", fCurrent, fMaxHz);
+		Msg("  keeping %.0f Hz - no other rate at or below %.0f on offer", fCurrent, fMaxHz);
 		return;
 	}
 

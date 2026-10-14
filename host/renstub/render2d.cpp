@@ -616,6 +616,10 @@ namespace
 	// the halves matched but sat 15 degrees apart in the world. The layout
 	// needed fitting; it never needed flattening.
 	int   g_bMenuFit       = 0;
+	// THE MENU POINTER: the layout scale the last menu blit was drawn with, per
+	// target (0 the menu in the eye, 1 the pause overlay), for R2D_PointerToCanvas.
+	float g_fPtrSx[2] = { 0.0f, 0.0f }, g_fPtrSy[2] = { 0.0f, 0.0f };
+	int   g_bPtrZoom = 0;
 	// Slope turning distance-from-the-key into alpha. 32 means a texel more
 	// than about 3% from the key is fully opaque. 0 = the old hard test.
 	float g_fKeySoft       = 32.0f;
@@ -1404,6 +1408,13 @@ void R2D_BlitStereo(const void* pKey,
 	const float fK  = g_fStereoScale * fMenu * ((fKx < fKy) ? fKx : fKy);
 	const float fSx = fK * fWl / fWv;
 	const float fSy = fK * fHl / fHv;
+	// THE MENU LAYOUT'S SCALE, kept for the pointer: the menu in the eye, and the
+	// pause art on the overlay (whose scale is the same fit; see below).
+	if (!bWholeScreen && !bNearWhole && !bCover)
+	{
+		if (g_bMenu) { g_fPtrSx[0] = fSx; g_fPtrSy[0] = fSy; g_bPtrZoom = (g_fMenuZoom > 0.0f) ? 1 : 0; }
+		else if (g_bMenuFit && g_fPauseScale > 0.0f) { g_fPtrSx[1] = fSx; g_fPtrSy[1] = fSy; }
+	}
 
 	// PAUSE-MENU ART GOES TO THE OVERLAY, not the eyes. Same fit as the eye
 	// path but no eye centre, no sideways shift and no head-lock offset: the
@@ -1856,4 +1867,26 @@ void R2D_SetBlend(unsigned int nMode)
 			(nMode < 7 && g_pBlendMode[nMode]) ? "" : "  <- NOT HONOURED, drawing alpha");
 		Log(szB);
 	}
+}
+
+// THE MENU POINTER, BACK INTO THE MENU'S OWN COORDINATES. The host says where
+// on a panel's picture a hand points (VRShared.h, v22); this undoes the fit
+// that put the menu there - the same scale, zoom and anchor the last menu blit
+// used - and gives the game's screen position the menus take mouse input at.
+// nMode 1: the menu panel (a fraction of the eye); 2: the pause panel (of the
+// overlay). Returns 0 when no menu has been drawn that way yet.
+extern "C" __declspec(dllexport) int __cdecl R2D_PointerToCanvas(int nMode, float fx, float fy, int* pX, int* pY)
+{
+	const int k = (nMode == 2) ? 1 : 0;
+	if ((nMode != 1 && nMode != 2) || g_fPtrSx[k] == 0.0f || g_fPtrSy[k] == 0.0f || !g_nTargetW || !g_nTargetH) return 0;
+	float qx = fx * 2.0f - 1.0f, qy = 1.0f - fy * 2.0f;
+	if (nMode == 1 && g_bPtrZoom && g_fMenuZoom > 0.0f)
+	{
+		qx = qx / g_fMenuZoom + g_fMenuAnchorX;
+		qy = qy / g_fMenuZoom + g_fMenuAnchorY;
+	}
+	const float lx = qx / g_fPtrSx[k], ly = qy / g_fPtrSy[k];
+	if (pX) *pX = (int)((lx + 1.0f) * 0.5f * (float)g_nTargetW + 0.5f);
+	if (pY) *pY = (int)((1.0f - ly) * 0.5f * (float)g_nTargetH + 0.5f);
+	return 1;
 }

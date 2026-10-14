@@ -382,6 +382,38 @@ void MirrorWindow::Present(ID3D11DeviceContext* pCtx, ID3D11Texture2D* pSrc,
 	}
 }
 
+// THE STYLES OF THE TWO SHAPES. Covering the monitor: a borderless popup, topmost,
+// never activated and click-through, so the game under it keeps focus and its
+// mouse. As a window: a caption and a sizing frame, an ordinary (not topmost)
+// window that can be dragged; still never activated, so the keyboard stays the
+// game's. No system menu: closing the observer view is not quitting the game.
+static void ApplyMirrorStyle(HWND hWnd, bool bWindowed)
+{
+	const LONG_PTR nStyle = bWindowed ? (WS_CAPTION | WS_THICKFRAME | WS_VISIBLE) : (WS_POPUP | WS_VISIBLE);
+	const LONG_PTR nEx = bWindowed ? (WS_EX_NOACTIVATE | WS_EX_APPWINDOW)
+								   : (WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT);
+	SetWindowLongPtrW(hWnd, GWL_STYLE, nStyle);
+	SetWindowLongPtrW(hWnd, GWL_EXSTYLE, nEx);
+}
+
+void MirrorWindow::SetWindowed(bool bWindowed, HWND hGame)
+{
+	if (!m_bOpen || !m_hWnd || bWindowed == m_bWindowed) return;
+	m_bWindowed = bWindowed;
+	ApplyMirrorStyle(m_hWnd, bWindowed);
+	m_rcWinClient = RECT{ 0, 0, 0, 0 };
+	if (!bWindowed && m_bGameRectSaved && hGame && IsWindow(hGame))
+	{
+		// The game's window back where it was. Posted, never waited on (see
+		// FollowForeground: the game's thread may be waiting on ours).
+		SetWindowPos(hGame, m_hWnd, m_rcGameFull.left, m_rcGameFull.top,
+			m_rcGameFull.right - m_rcGameFull.left, m_rcGameFull.bottom - m_rcGameFull.top,
+			SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+	}
+	Msg("mirror: Alt+Enter - %s", bWindowed ? "an ordinary window now" : "covering the monitor again, borderless");
+	CoverWindow(hGame);
+}
+
 void MirrorWindow::CoverWindow(HWND hGame)
 {
 	if (!m_bOpen || !m_hWnd || !hGame || !IsWindow(hGame)) return;
@@ -391,6 +423,49 @@ void MirrorWindow::CoverWindow(HWND hGame)
 	if (!GetWindowRect(hGame, &rc)) return;
 	const int w = rc.right - rc.left, h = rc.bottom - rc.top;
 	if (w < 64 || h < 64) return;
+	if (!m_bGameRectSaved && !m_bWindowed) { m_rcGameFull = rc; m_bGameRectSaved = true; }
+
+	// AS A WINDOW (Alt+Enter): two thirds of the game's monitor, centred in its
+	// work area, the first time; wherever the player has since dragged it after
+	// that. The game's window is put behind it at the client's place and size.
+	if (m_bWindowed)
+	{
+		MONITORINFO mi{}; mi.cbSize = sizeof(mi);
+		HMONITOR hMon = MonitorFromWindow(m_bGameRectSaved ? hGame : hGame, MONITOR_DEFAULTTOPRIMARY);
+		GetMonitorInfoW(hMon, &mi);
+		RECT rcNow{};
+		GetWindowRect(m_hWnd, &rcNow);
+		const bool bFirst = (m_rcWinClient.right - m_rcWinClient.left) <= 0;
+		RECT rcWin = rcNow;
+		if (bFirst)
+		{
+			const int mw = mi.rcMonitor.right - mi.rcMonitor.left, mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
+			RECT rcC{ 0, 0, mw * 2 / 3, mh * 2 / 3 };
+			AdjustWindowRectEx(&rcC, (DWORD)GetWindowLongPtrW(m_hWnd, GWL_STYLE), FALSE,
+							   (DWORD)GetWindowLongPtrW(m_hWnd, GWL_EXSTYLE));
+			const int ww = rcC.right - rcC.left, wh = rcC.bottom - rcC.top;
+			const int ax = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - ww) / 2;
+			const int ay = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - wh) / 2;
+			rcWin = RECT{ ax, ay, ax + ww, ay + wh };
+		}
+		SetWindowPos(m_hWnd, HWND_NOTOPMOST, rcWin.left, rcWin.top, rcWin.right - rcWin.left,
+			rcWin.bottom - rcWin.top, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+		RECT rcC{};
+		GetClientRect(m_hWnd, &rcC);
+		POINT p0{ 0, 0 };
+		ClientToScreen(m_hWnd, &p0);
+		const int cw = rcC.right - rcC.left, ch = rcC.bottom - rcC.top;
+		if (cw > 0 && ch > 0)
+		{
+			m_nCoverW = cw; m_nCoverH = ch;
+			m_rcWinClient = RECT{ p0.x, p0.y, p0.x + cw, p0.y + ch };
+			SetWindowPos(hGame, m_hWnd, p0.x, p0.y, cw, ch, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+		}
+		m_bCover = true;
+		m_bVisible = true;
+		Msg("mirror: an ordinary window at (%d,%d), %dx%d inside its frame; the game's window behind it", (int)p0.x, (int)p0.y, cw, ch);
+		return;
+	}
 
 	// Only cover the game window if it is on the display the player is actually
 	// looking at. Once the game moves to a high-refresh virtual display it is
@@ -423,8 +498,8 @@ void MirrorWindow::CoverWindow(HWND hGame)
 		m_bCover  = true;
 		m_nCoverW = mw;
 		m_nCoverH = mh;
-		SetWindowPos(m_hWnd, HWND_TOP, rcMon.left, rcMon.top, mw, mh,
-			SWP_NOACTIVATE | SWP_SHOWWINDOW);
+		SetWindowPos(m_hWnd, HWND_TOPMOST, rcMon.left, rcMon.top, mw, mh,
+			SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
 		// Just above the GAME, not above everything: put the game behind us.
 		// ASYNC: see FollowForeground - a synchronous move of the game's
 		// window waits on the game's thread, which may be waiting on us.
@@ -468,7 +543,25 @@ void MirrorWindow::FollowForeground(HWND hGame)
 	bool bOther = bGameUp && hFg && hFg != hGame && hFg != m_hWnd;
 	if (bOther) { if (!s_dwOtherSince) s_dwOtherSince = GetTickCount(); }
 	else s_dwOtherSince = 0;
-	const bool bWant = bGameUp && !(bOther && GetTickCount() - s_dwOtherSince >= 500);
+	// As an ordinary window (Alt+Enter) it stays up under other programs, like any
+	// window; only covering the whole monitor does it have to get out of the way.
+	const bool bWant = bGameUp && (m_bWindowed || !(bOther && GetTickCount() - s_dwOtherSince >= 500));
+	// ...and when the player drags or sizes it, the game's window goes with it.
+	if (m_bWindowed && bGameUp)
+	{
+		RECT rcC{};
+		GetClientRect(m_hWnd, &rcC);
+		POINT p0{ 0, 0 };
+		ClientToScreen(m_hWnd, &p0);
+		const int cw = rcC.right - rcC.left, ch = rcC.bottom - rcC.top;
+		if (cw > 0 && ch > 0 && (p0.x != m_rcWinClient.left || p0.y != m_rcWinClient.top
+								 || cw != m_rcWinClient.right - m_rcWinClient.left || ch != m_rcWinClient.bottom - m_rcWinClient.top))
+		{
+			m_rcWinClient = RECT{ p0.x, p0.y, p0.x + cw, p0.y + ch };
+			m_nCoverW = cw; m_nCoverH = ch;
+			SetWindowPos(hGame, m_hWnd, p0.x, p0.y, cw, ch, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+		}
+	}
 	if (bWant != m_bVisible)
 	{
 		m_bVisible = bWant;
@@ -525,7 +618,7 @@ void MirrorWindow::FollowForeground(HWND hGame)
 			// late while the runtime still reported 90 (24 September). Our
 			// own window is ours; the game's move is posted, not waited on.
 			LARGE_INTEGER q0, q1, qf; QueryPerformanceCounter(&q0);
-			SetWindowPos(m_hWnd, HWND_TOPMOST, 0, 0, 0, 0,
+			SetWindowPos(m_hWnd, m_bWindowed ? HWND_TOP : HWND_TOPMOST, 0, 0, 0, 0,
 				SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 			SetWindowPos(hGame, m_hWnd, 0, 0, 0, 0,
 				SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);

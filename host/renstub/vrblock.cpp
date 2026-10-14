@@ -211,6 +211,12 @@ bool VRB_HostFrame(uint32_t* pOut)
 	return true;
 }
 
+float VRB_DisplayHz()
+{
+	if (!VRB_Live() || g_nMapped < offsetof(VRSharedState, fDisplayHz) + sizeof(float)) return 0.0f;
+	return ((const VRSharedState*)g_pBlock)->fDisplayHz;
+}
+
 bool VRB_InMenu()
 {
 	if (!VRB_Live()) return false;

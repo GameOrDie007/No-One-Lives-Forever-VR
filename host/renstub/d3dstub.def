@@ -20,3 +20,4 @@ R3D_PublishScope
     R3D_PublishLightScale
     R3D_PublishObjectSkins
     R3D_ForgetObject
+    R2D_PointerToCanvas

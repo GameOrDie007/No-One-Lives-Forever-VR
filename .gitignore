@@ -18,6 +18,10 @@ logs/
 
 .claude/settings.local.json
 
+# The Game Tome book layer and this game's book, built in their own project
+# and dropped in here for make-release: gametome/layer and gametome/tome.
+gametome/
+
 # Host build output and captured proof images.
 host/vrhost.exe
 host/xrprobe.exe

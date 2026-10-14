@@ -11,19 +11,19 @@ This is a mod. It ships no game content: you supply your own copy of NOLF.
 
 ## Install
 
-1. Unzip this release into a folder of its own, on your Desktop or in a games
-   folder: anywhere except `Program Files` (setup needs to write there).
+1. Download **No One Lives Forever VR Installer.exe** from the
+   [latest release](https://github.com/GameOrDie007/No-One-Lives-Forever-VR/releases/latest)
+   and run it. Windows may say it protected your PC: choose More info, then
+   Run anyway.
 
-2. Double-click `Setup.bat`.
+2. Press **INSTALL**. It finds your NOLF (it looks in the usual places on
+   every drive and in the Windows list of installed programs) and makes a `VR`
+   folder inside the game's own folder, with a desktop shortcut. It offers to
+   add the game to your Steam library too, so it shows up in SteamVR.
 
-   It finds your NOLF and copies it into the `game` folder beside it. It looks
-   in the usual places on every drive. If it cannot find it, drag your game
-   folder onto `Setup.bat`, or drag both GOTY disc images (`.iso`) onto it at
-   once, and it builds the game from the discs. A `.zip` of an installed folder
-   works too.
-
-   **Your original copy is never written to.** Setup makes a copy, so you can
-   keep playing the flat game exactly as before.
+   **Your original copy is never written to.** The VR game runs from its own
+   copy in the `VR` folder, so you can keep playing the flat game exactly as
+   before. With only the discs, the `VR` folder goes in your Documents folder.
 
    On a copy that has never been run, setup starts the original game once, in a
    small window, to build its font cache. The window closes on its own.
@@ -32,17 +32,20 @@ This is a mod. It ships no game content: you supply your own copy of NOLF.
    or Meta Quest Link. With a SteamVR headset (a Steam Frame, an Index), start
    SteamVR first and then the game, and the game uses SteamVR by itself.
 
-4. Double-click `Play No One Lives Forever VR.bat`, then put the headset on.
+4. Start **No One Lives Forever VR** from the desktop shortcut (or from Steam),
+   then put the headset on.
 
-If the headset is not connected yet, a notice says the game is waiting for it
-and closes by itself when it connects. After a minute with no headset, the game
-closes and says what to do.
+If the headset is not connected yet, a notice says the game is waiting for it.
+After a minute with no headset, the game starts on your monitor instead, as
+the original. To play on the monitor on purpose, use
+`No One Lives Forever (flat).cmd` in the `VR` folder.
 
 The desktop shows a steady view from your right eye while you play, for
 streaming or recording: it follows your turns but not the small movements of
 your head, and keeps the horizon level (VR Options > Screen and Aim > Steady desktop
 view turns it off for the plain eye). Alt-tab freely: the game keeps running
-in the headset.
+in the headset. Alt+Enter turns that view into an ordinary window you can move
+and resize, and back to full screen; the game remembers which you chose.
 
 **What you need:** *No One Lives Forever*, Game of the Year edition, patched to
 1.004 (the release with the four bonus missions); a PC VR headset with an
@@ -51,12 +54,25 @@ OpenXR runtime (developed on a Quest 3 over
 SteamVR; Meta Quest Link provides OpenXR too, untested); and Windows 10 or 11,
 64-bit.
 
-**Updating to a new version:** unzip the new version into its own folder and
-drag your previous version's `game` folder onto its `Setup.bat`. Your saves and
-settings come with it; the new VR files are kept.
+**Installing by hand:** download `No-One-Lives-Forever-VR-<version>-PCVR.zip`,
+unzip it anywhere, open the `No One Lives Forever VR` folder and double-click
+`Setup.bat`. It does the same as the installer. If it cannot find your game,
+drag your game folder onto `Setup.bat`, or drag both GOTY disc images (`.iso`)
+onto it at once, and it builds the game from the discs. A `.zip` of an
+installed folder works too.
 
-If something goes wrong, double-click `Collect report.bat`. It saves a zip
-of the latest logs on your Desktop to send with your report.
+**Updating to a new version:** run the installer, or the new version's `Setup.bat`. It updates
+the `VR` folder and keeps your saves, settings and Game Manual notes. Coming
+from 1.2 or earlier (which ran from the folder you unzipped), drag that old
+version's `game` folder onto the new `Setup.bat`, and your saves and settings
+come with it.
+
+**Uninstall:** `Uninstall.bat` in the `VR` folder removes everything Setup
+added, the shortcut and the Steam entry included. Your saves and settings stay,
+and come back if you install it again. The game itself is never touched.
+
+If something goes wrong, double-click `Collect logs.bat` in the `VR` folder.
+It saves a zip of the latest logs on your Desktop to send with your report.
 
 Nothing needs to be installed for any of this: no Python, no runtime. Setup is
 PowerShell, which Windows already has.
@@ -97,7 +113,9 @@ the buttons are laid out like a gamepad:
 | Menu or View | the menu |
 
 Triggers, grips, sticks and stick clicks work as on the Quest. In the menus
-the D-pad moves the selection, A picks and B goes back.
+the D-pad moves the selection, A picks and B goes back. Or point: hold the grip
+on your gun hand, and a dot shows where your hand points on the menu; pull the
+trigger to pick what it is on.
 
 **Change any button: VR Options > Controls.** Each controller keeps
 its own map, and the page shows the one in your hands. A button only ever does
@@ -145,6 +163,16 @@ Performance and Sound. Display, Controls (keyboard, mouse and joystick),
 Interface and Jukebox are behind **Show advanced options**. Open Options from
 the pause menu or the main menu.
 
+**Physical or Buttons?** Before your first new game the headset asks how you
+want to play. Physical draws from holsters on your body, reloads by hand,
+swings to punch, crouches when you crouch, and shows a wrist display and
+the ammo on the gun; Buttons keeps everything on the controller buttons. Change it any time on VR Options > Physical Play.
+
+**Game Manual.** The pause menu's Game Manual row opens the manual as a book
+in your off hand: turn pages with your main hand, write notes with it, and
+close it with B, Y or Menu. Your notes are kept in the `GameTome` folder, and
+Setup brings them over when you update.
+
 **VR Options** has Recenter and a row for each of these pages:
 
 - **Turning and Moving:** snap or smooth turning, turn speed, swap sticks,
@@ -152,10 +180,13 @@ the pause menu or the main menu.
   goes), Analog walking (how far you push the stick sets your speed),
   steering with both grips.
 - **Your Body:** Show body and See yourself in mirrors (both on), head
-  bob.
+  bob, Crouch for real, and Room-scale with Wall fade (both on): walk around
+  your room and Cate walks with you, and walls stop her. Put your head into a
+  wall and the view goes dark until you step back.
 - **Hands and Weapons:** the Leftorium (left-handed play), whether the gun
   follows your hand, the gun's size, how far it follows your hand, weapon sway,
-  controller rumble, and Cate's hands (on by default): her own gloved hands on your
+  controller rumble and its strength, the gun's position in your hand (forward,
+  up and sideways, on every gun), and Cate's hands (on by default): her own gloved hands on your
   controllers, curled round the gun you hold, in the gloves of the outfit she
   is wearing (Setup makes those from your copy of the game).
 - **Physical Play:** use the game with your body. The first row sets them all
@@ -165,11 +196,17 @@ the pause menu or the main menu.
     gadget, at the front of your belt for the coin and lipsticks. Grip at a
     holster again to put the weapon back. Holster height moves them all.
   - **Manual reload:** the reload button drops the clip; grip at the pouch on
-    your other hip and bring the new clip to the gun.
+    your other hip and bring the new clip to the gun. You see the clip in your
+    hand until it goes in.
+  - **Rack the slide:** with Manual reload, a gun you fired empty takes its
+    new clip with the slide back. Grip the top of the gun with your other hand
+    and pull it back, and it fires again. The slide moves with your hand.
   - **Swing to hit:** a fast punch lands. As in the original game, only a blow
     to the head of someone who has not seen you takes them down.
-  - **Wrist display:** health, armor and ammo on the back of your off-hand
-    wrist; turn it toward you like a watch to read it.
+  - **Wrist display:** health and armor on the open end of your off-hand
+    glove's cuff; turn the cuff toward you to read it.
+  - **Ammo on the gun:** the rounds in the clip and the rounds left, on the
+    open end of your gun hand's cuff. It turns red when the clip is empty.
   - **Glasses to your eyes:** Cate's sunglasses (camera, mine detector,
     infrared) go on when you raise them to your eyes, and stay on when you
     lower your hand; the trigger then takes photos. Bring your hand back to your
@@ -180,7 +217,7 @@ the pause menu or the main menu.
     with your other hand and it aims from hand to hand, steadier. Open your
     hand to go back to one.
 - **Screen and Aim:** the aim dot and its size, VR captions, large menu text,
-  the steady desktop view, and Resolution %: how sharp the world is, as a
+  the steady observer view, and Resolution: how sharp the world is, as a
   percentage of your headset's own resolution (100 by default). It applies the
   next time you start the game; lower it if an older graphics card cannot hold
   90 fps.
@@ -210,6 +247,11 @@ and SteamVR headsets such as the Steam Frame.
 
 **Known issues:**
 
+- Faster headsets: by default the game runs at 90 frames a second and asks
+  the headset for 90 Hz where its software allows it. To play at 120 or
+  144 Hz, turn on VR Options > Screen and Aim > **Match headset refresh rate**
+  (applies next start). Jumps then go a few centimetres higher; everything
+  else keeps its speed.
 - The game has not been played end to end in VR. Individual missions have.
 - The controls are mapped for Meta Quest (Touch) controllers, which is what
   Virtual Desktop, Meta Quest Link and SteamVR-with-a-Quest all present, and
@@ -245,13 +287,30 @@ Modernizer this is built on picks a different main-menu layout by the date, a
 casual one on Fridays and a winter one from 15 December. Same items, different
 art. Add `-PlainMenu` to the launcher to pin the ordinary one.
 
-**Testing aid.** From a command prompt in this folder,
-`"Play No One Lives Forever VR.bat" -God` starts a session with god mode, every weapon and every
+**Testing aid.** From a command prompt in the `VR` folder,
+`"No One Lives Forever VR.cmd" -God` starts a session with god mode, every weapon and every
 mission unlocked. It lasts for that session only.
 
 Bug reports with a level name and a screenshot help the most.
 
 ---
+
+## For tools and hubs
+
+`Setup.bat` takes the same switches as every Game Or Die port:
+
+| switch | does |
+|---|---|
+| `-Quiet` | no questions, no pause, no Explorer window |
+| `-GamePath "<folder>"` | install for this game folder (or a disc, an `.iso`, a `.zip`); several separated by `;`; no searching |
+| `-Json` | print the result as JSON on stdout, nothing else |
+| `-Detect` | change nothing; report the game and the install |
+| `-AddToSteam` | with `-Quiet`: add the Steam library entry |
+| `-CloseSteam` | with `-Quiet`: close Steam to write it (started again after) |
+| `-NoSteam`, `-NoShortcuts` | skip the Steam entry or the desktop shortcut |
+
+Exit codes: 0 done, 1 no game found, 2 error. `files\setup.ps1 -Uninstall`
+and `-Collect` do what `Uninstall.bat` and `Collect logs.bat` do.
 
 ## What this is built on
 
@@ -281,8 +340,8 @@ yourself:
    account as this repository.
 3. Download the [OpenXR.Loader 1.1.61](https://www.nuget.org/packages/OpenXR.Loader/1.1.61)
    package from NuGet (it is a zip) and extract it into `libs\openxr`.
-4. Run `tools\setup.ps1` once (it is what the release's `Setup.bat` runs) so
-   there is a `game` folder to build into, then from PowerShell:
+4. Copy your installed NOLF into a folder named `game` at the top of the
+   repository, so there is a game to build into, then from PowerShell:
    `tools\build.ps1` (the client), `tools\build-renstub.ps1` (the
    renderer), `tools\build-vrhost.ps1` (the OpenXR host) and
    `tools\build-dinput-proxy.ps1`. `tools\make-release.ps1` packages a zip.
