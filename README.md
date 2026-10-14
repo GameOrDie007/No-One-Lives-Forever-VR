@@ -96,6 +96,7 @@ Right hand aims and fires; the gun sits where your controller is.
 | left trigger | flashlight |
 | right stick click | weapon wheel: click, point with the stick, trigger or click to take |
 | menu button (left) | the menu |
+| hold left stick click | the mission objectives |
 | left stick click, in the menu | photo mode: hides the menu so you can look around the paused world and take your own screenshot; click again to bring it back |
 | hold the Meta button | recenter (also VR Options > Recenter) |
 
@@ -107,6 +108,7 @@ the buttons are laid out like a gamepad:
 | A / B | jump / duck |
 | Y / X | use / reload |
 | D-pad left / right | previous / next weapon (the trigger takes it) |
+| hold left stick click | the mission objectives |
 | D-pad down | holster |
 | D-pad up | quick save |
 | right shoulder | next ammo type |

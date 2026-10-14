@@ -596,13 +596,15 @@ def main():
                     t_world = t
                     print("fake host: the game is up at %.1f s - the head walk starts counting" % t)
                 tw = (t - t_world) if t_world is not None else -1.0
+                # T,X,Z or T,X,Z,Y: a fourth number is the head's height (a
+                # real crouch is the head going down after the game is up).
                 pts = [tuple(float(v) for v in p.split(",")) for p in args.head_walk.split(";") if p.strip()]
-                px, pz = pts[0][1], pts[0][2]
-                for (ta, xa, za), (tb, xb, zb) in zip(pts, pts[1:]):
+                pts = [p if len(p) >= 4 else (p[0], p[1], p[2], 1.60) for p in pts]
+                px, pz, py = pts[0][1], pts[0][2], pts[0][3]
+                for (ta, xa, za, ya), (tb, xb, zb, yb) in zip(pts, pts[1:]):
                     if tw >= ta:
                         f = 1.0 if tb <= ta else min(1.0, (tw - ta) / (tb - ta))
-                        px, pz = xa + (xb - xa) * f, za + (zb - za) * f
-                py = 1.60
+                        px, pz, py = xa + (xb - xa) * f, za + (zb - za) * f, ya + (yb - ya) * f
             elif args.pos:
                 px, py, pz = args.pos
             else:

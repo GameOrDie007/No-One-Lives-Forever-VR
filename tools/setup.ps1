@@ -65,7 +65,7 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Product = 'No One Lives Forever VR'
 $ProductFile = 'No One Lives Forever VR'
-$Version = '1.3'
+$Version = '1.3.1'
 
 $Title = 'No One Lives Forever VR'
 $GameName = 'No One Lives Forever'
@@ -258,10 +258,12 @@ function Offer([string] $path, [bool] $quietIfNot) {
 function Have-Enough { return ($Sources.ContainsKey('Install') -or $Sources.ContainsKey('Previous') -or ($Sources.ContainsKey('Disc1') -and $Sources.ContainsKey('Disc2'))) }
 
 $Searched = $false
+$PreviousGiven = $false
 function Search-Game {
     if ($Searched) { return }
     $script:Searched = $true
     foreach ($d in $Dropped) { Offer $d $false }
+    if ($Sources.ContainsKey('Previous')) { $script:PreviousGiven = $true }
     if ($NoSearch -or $Sources.ContainsKey('Install')) { return }
 
     $guesses = New-Object System.Collections.Generic.List[string]
@@ -418,7 +420,35 @@ function Installed-VRFolders {
     $gameVr = VR-Home
     if ($gameVr) { & $add $gameVr }
     & $add (Fallback-Home)
+    foreach ($p in Remembered-VRFolders) { & $add $p }
     return $list
+}
+
+# THE INSTALLS THIS PC HAS, remembered in the player's own app data: one made in
+# an earlier version's folder (anywhere the player unzipped it) is found again
+# by -Detect, Uninstall and Collect logs with no search. Tests keep theirs apart.
+function Remembered-File {
+    if ($InstallTo -or $NoPrevious) {
+        # Tests: a list beside the folders under test, so two installs in one run
+        # and the runs before it never see each other's.
+        $base = $InstallTo
+        if (-not $base -and $Dropped.Count) { $base = $Dropped[0] }
+        if ($base) { return (Combine-Path (Split-Path -Parent $base.TrimEnd('\')) 'nolf-vr-test-installs.txt') }
+        return (Combine-Path ([System.IO.Path]::GetTempPath()) 'nolf-vr-test-installs.txt')
+    }
+    return (Combine-Path (Combine-Path $env:LOCALAPPDATA 'Game Or Die') ($ProductFile + ' installs.txt'))
+}
+function Remembered-VRFolders {
+    $f = Remembered-File
+    if (-not (Test-Path -LiteralPath $f)) { return @() }
+    return @(Get-Content -LiteralPath $f | Where-Object { $_ -and (Test-Path -LiteralPath (Combine-Path $_ 'install-manifest.txt')) })
+}
+function Remember-VRFolder([string] $vr, [bool] $add) {
+    $f = Remembered-File
+    $list = @(Remembered-VRFolders | Where-Object { $_ -ine $vr })
+    if ($add) { $list += $vr }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $f) | Out-Null
+    Set-Content -LiteralPath $f -Value $list -Encoding UTF8
 }
 
 function Desktop { return [Environment]::GetFolderPath('Desktop') }
@@ -536,10 +566,13 @@ function Steam-Reopen {
 }
 
 # The library entry starts the same launcher as the desktop shortcut.
+$OnlyFolder = $null		# Uninstall from inside one VR folder: that one alone
 function Is-Ours($entry) {
     $name = Vdf-Get $entry.V 'AppName'
     $exe = Vdf-Get $entry.V 'Exe'
-    return ($name -eq $Title -and $exe -like ('*\' + $Launcher + '"'))
+    if (-not ($name -eq $Title -and $exe -like ('*\' + $Launcher + '"'))) { return $false }
+    if ($OnlyFolder) { return $exe.Trim('"') -ieq (Join-Path $OnlyFolder $Launcher) }
+    return $true
 }
 function Read-Shortcuts([string] $file) {
     if (-not (Test-Path -LiteralPath $file)) {
@@ -735,7 +768,10 @@ function Copy-Game([string] $vr) {
         $auto = Find-Previous
         if ($auto) { $Sources['Previous'] = $auto; Log ('  An earlier No One Lives Forever VR: ' + $auto) }
     }
-    if ($Sources.ContainsKey('Previous')) {
+    $inPlace = $Sources.ContainsKey('Previous') -and ($Sources['Previous'].TrimEnd('\') -ieq $game.TrimEnd('\'))
+    if ($inPlace) {
+        Log '  The game, your saved games and your settings are already here'
+    } elseif ($Sources.ContainsKey('Previous')) {
         $src = $Sources['Previous']
         Log ('  Copying the game, your saved games and your settings from ' + $src)
         # /XO: a newer save or setting already here is never replaced by an older one.
@@ -804,6 +840,24 @@ function Is-Kept([string] $rel) {
 
 function Install-Here {
     $vr = $InstallTo
+    # AN EARLIER VERSION IS UPDATED WHERE IT IS. 1.2 and before ran from the
+    # folder the zip was unpacked into, with the same layout a VR folder has
+    # (game, host, tools, GameTome). When the player points Setup at it, or no
+    # installed game is found to put a VR folder in, that folder becomes the
+    # VR folder: nothing is copied to another drive (a player's report: it
+    # copied his whole install from X: to C: instead).
+    if (-not $vr -and $Sources.ContainsKey('Previous') -and ($PreviousGiven -or -not $Sources.ContainsKey('Install'))) {
+        $oldRoot = Split-Path -Parent $Sources['Previous']
+        if ((Test-Path -LiteralPath (Combine-Path $oldRoot 'tools\play-vr.ps1')) -and (Can-Write $oldRoot)) {
+            $vr = $oldRoot
+            Log ('  Updating your earlier No One Lives Forever VR where it is: ' + $vr)
+            # Its launchers are this version's now; the old ones are 1.2's own files.
+            foreach ($old in @('Setup.bat', 'Play No One Lives Forever VR.bat', 'Collect report.bat', 'tools\collect-report.ps1')) {
+                $p = Combine-Path $vr $old
+                if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force; Log ('  Removed the old ' + $old) }
+            }
+        }
+    }
     if (-not $vr) { $vr = VR-Home }
     if (-not $vr -or -not (Can-Write $vr)) {
         $fb = Fallback-Home
@@ -895,6 +949,7 @@ function Install-Here {
         ('# ' + $Product + ' ' + $Version + ', installed ' + (Get-Date -Format 'yyyy-MM-dd HH:mm')),
         ('# game: ' + $(if ($Sources.ContainsKey('Install')) { $Sources['Install'] } elseif ($Sources.ContainsKey('Previous')) { $Sources['Previous'] } else { 'the discs' })),
         '# Uninstall removes exactly these files.  Saved games, settings and Game Manual notes are not in it.') + $manifest) -Encoding UTF8
+    Remember-VRFolder $vr $true
     return $vr
 }
 
@@ -969,6 +1024,13 @@ function Do-Uninstall {
     Banner 'Uninstall'
     Search-Game
     $folders = Installed-VRFolders
+    # Run from a VR folder's own tools (its Uninstall.bat): that install alone.
+    # A player with two (an old folder updated where it was, and a copy made
+    # elsewhere before that) keeps the other.
+    if ((Split-Path -Leaf $Here) -ieq 'tools' -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $Here) 'install-manifest.txt'))) {
+        $script:OnlyFolder = Split-Path -Parent $Here
+        $folders = @($OnlyFolder)
+    }
     $Result['steam'] = 'none'
     if (Steam-HasOurs) {
         if (Steam-Ready $true) {
@@ -984,6 +1046,7 @@ function Do-Uninstall {
     if ($folders.Count -eq 0) { Log 'Nothing else to uninstall: no VR folder was found.'; $Result['result'] = 'nothing installed'; return }
     foreach ($vr in $folders) {
         Log ('Removing ' + $vr)
+        Remember-VRFolder $vr $false
         $listed = Get-Content -LiteralPath (Join-Path $vr 'install-manifest.txt') | Where-Object { $_ -and -not $_.StartsWith('#') }
         foreach ($rel in $listed) {
             if (Is-Kept $rel) { continue }
@@ -1008,7 +1071,14 @@ function Do-Uninstall {
         }
     }
     $lnk = Join-Path (Desktop) $ShortcutName
-    if (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $lnk -Force; Log ('Removed the desktop shortcut ' + $ShortcutName) }
+    if (Test-Path -LiteralPath $lnk) {
+        $target = ''
+        try { $target = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath } catch { }
+        $mine = $true
+        if ($target) { $mine = @($folders | Where-Object { $target -ieq (Join-Path $_ $Launcher) }).Count -gt 0 }
+        if ($mine) { Remove-Item -LiteralPath $lnk -Force; Log ('Removed the desktop shortcut ' + $ShortcutName) }
+        else { Log ('The desktop shortcut starts another install (' + $target + '), so it stays.') }
+    }
     Log ''
     Log ($Product + ' is uninstalled.  The game itself is untouched.')
     $Result['result'] = 'uninstalled'
