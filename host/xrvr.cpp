@@ -1994,8 +1994,15 @@ void XrVr::UpdateActions()
 
 		if (hs.bActive)
 		{
+			// IN THE SPACE THE HEAD IS LOCATED IN. After a recenter the views are
+			// located in the game space (the recenter folded in) while the hands
+			// stayed in LOCAL, so every hand sat off by however far the player
+			// had walked and turned since the session began (a player's report:
+			// recentering threw the hands way off to the side, the body right).
+			// Only the recenter-only space: the yaw-carrying modes keep LOCAL.
+			const XrSpace handBase = (m_GameSpace != XR_NULL_HANDLE && m_nYawMode == 0) ? m_GameSpace : m_Space;
 			XrSpaceLocation loc{ XR_TYPE_SPACE_LOCATION };
-			if (XR_SUCCEEDED(xrLocateSpace(m_AimSpace[h], m_Space,
+			if (XR_SUCCEEDED(xrLocateSpace(m_AimSpace[h], handBase,
 					m_FrameState.predictedDisplayTime, &loc)) &&
 				(loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) &&
 				(loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT))
