@@ -12,6 +12,7 @@
 #   .\tools\look-shot.ps1 -Look "0,50,0" -World "Worlds\M01S02" -Set @('StubSkyBox=0')
 
 param(
+    [double]  $Hz = 0,                # fake headset refresh rate (fakehost --hz and --display-hz)
     [string]  $Look   = '0,0,0',      # yaw,pitch,roll in degrees
     [string]  $Out    = 'logs\look.png',
     [string]  $World  = '',           # empty = quick-load the save instead
@@ -207,6 +208,7 @@ New-Item -ItemType Directory -Force (Split-Path $fakeLog) | Out-Null
 $fakeArgs = @(('"' + (Join-Path $PSScriptRoot 'fakehost.py') + '"'))
 if ($Sweep) { }                      # no --static: fakehost sweeps by itself
 else        { $fakeArgs += @('--static', $Look) }
+if ($Hz -gt 0) { $fakeArgs += @('--hz', "$Hz", '--display-hz', "$Hz") }
 if ($Ipd -ge 0) { $fakeArgs += @('--ipd', "$Ipd") }
 if ($EyeFov)   { $fakeArgs += @('--eye-fov', $EyeFov) }
 if ($RHand)    { $fakeArgs += @('--rhand', $RHand) }

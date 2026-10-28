@@ -88,12 +88,12 @@ Right hand aims and fires; the gun sits where your controller is.
 | left stick | move |
 | right stick | turn |
 | right trigger | fire |
-| X (left) | use / activate |
+| left trigger | use / activate |
 | Y (left) | reload |
 | A (right) | jump |
 | B (right) | duck |
 | left grip | run |
-| left trigger | flashlight |
+| X (left) | flashlight |
 | right stick click | weapon wheel: click, point with the stick, trigger or click to take |
 | menu button (left) | the menu |
 | right stick up | next ammo type, and a gadget's second mode |
@@ -130,7 +130,7 @@ grips, moving and turning, and the menu button stay where they are.
 
 A red dot marks where the gun is pointing, on the surface or the body it will
 hit. A green reticle in the middle of your view means there is something
-there you can use: press X and it is used, even if your hand is pointing a
+there you can use: pull the left trigger and it is used, even if your hand is pointing a
 little off it. Through a scope, the shot leaves from the scope itself, so
 anything you can see in it you can hit. Getting shot rumbles the controller on
 the side the shot came from.
@@ -152,7 +152,7 @@ way.
 
 | control | does |
 |---|---|
-| X (left), near the vehicle | get on / get off |
+| left trigger (on), X (off), near the vehicle | get on / get off |
 | right trigger | throttle |
 | left trigger | brake, and reverse when stopped |
 | left stick left/right | steer, analog: a small push is a gentle turn |

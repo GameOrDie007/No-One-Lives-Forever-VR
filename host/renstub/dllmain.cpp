@@ -3682,7 +3682,13 @@ static void  __cdecl s_SwapBuffers(uint32_t)      { SLOT(20);
 		if (g_bMatchRefresh && nMaxFps > 0)
 		{
 			const float fHz = VRB_DisplayHz();
-			if (fHz > (float)nMaxFps && fHz < 400.0f) nMaxFps = (long)(fHz + 0.5f);
+			// Not above ~110: the engine's game step floors near 9 ms, so a faster
+				// game runs ahead of real time. Same rule as the client's limiter.
+				if (fHz > (float)nMaxFps && fHz < 400.0f)
+				{
+					const float fRate = fHz / ceilf(fHz / 110.0f);
+					nMaxFps = (long)(fRate + 0.5f);
+				}
 		}
 		if (g_bSyncHost && nMaxFps > 0 && VRB_Live())
 		{
