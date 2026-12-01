@@ -115,6 +115,8 @@ bool Stub_SurfaceBits(void* h, const void** ppKey, const void** ppBits, int* pnP
 // Copy a back-buffer rect into a GPU texture that stands in for this
 // surface's bits until the next Invalidate. See the note in render2d.cpp.
 bool R2D_Snapshot(const void* pKey, int sx, int sy, int nW, int nH);
+// Draw the copy back with its own alpha (the Holodeck: the room shows through).
+void R2D_SetSnapAlpha(int b);
 
 // The surface is gone; drop its texture.
 void R2D_Forget(const void* pKey);

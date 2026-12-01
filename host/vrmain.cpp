@@ -1338,6 +1338,21 @@ int main(int argc, char** argv)
 						Msg("dump: both thumbsticks clicked - dumping both eyes (chord %d)", s_nChordDumps);
 					}
 				}
+				// NOLFVR_DUMP_AT=<seconds> (desk only): the same pictures that
+				// many seconds after the host started, menu or not - a level
+				// loaded straight from the command line never changes from a
+				// menu to the world, so the dump above never arms there.
+				{
+					static const double s_fDumpAtSec = [] {
+						char v[16] = { 0 };
+						return GetEnvironmentVariableA("NOLFVR_DUMP_AT", v, sizeof(v)) > 0 ? atof(v) : 0.0;
+					}();
+					if (s_fDumpAtSec > 0.0 && !bDumped && fDumpAtMs > 1e17 && HostLog::NowMs() > s_fDumpAtSec * 1000.0)
+					{
+						fDumpAtMs = HostLog::NowMs();
+						Msg("dump: NOLFVR_DUMP_AT %.0f s reached", s_fDumpAtSec);
+					}
+				}
 				if (!bDumped && HostLog::NowMs() > fDumpAtMs)
 				{
 					bDumped = true;

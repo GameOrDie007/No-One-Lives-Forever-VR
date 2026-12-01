@@ -220,8 +220,9 @@ public:
 	// receives, rather than what we believe we sent.
 	void	RequestDump() { m_nDumpPending = 2; ++m_nDumpIndex; }
 
-	// Photo mode: the next left-eye image goes to Screenshots\ for the player.
-	void	RequestPhoto() { m_bPhotoPending = true; }
+	// Photo mode: the next pair of eye images goes to Screenshots\ for the
+	// player, side by side (left eye on the left) as one JPG.
+	void	RequestPhoto() { if (!m_nPhotoStep) m_nPhotoStep = 1; }
 	double	LastEndCallMs() const { return m_fLastEndCallMs; }
 
 	// 0 = declare the symmetric frustum the game rendered and submit the whole
@@ -511,7 +512,9 @@ private:
 	float				m_fFovYScale = 1.0f;
 	bool				m_bLoggedSubRect = false;
 	int					m_nDumpPending = 0;
-	bool				m_bPhotoPending = false;
+	int					m_nPhotoStep = 0;		// 1 = take the left eye next, 2 = the left is held, take the right
+	std::vector<uint8_t> m_PhotoLeft;			// the left eye's pixels, 4 bytes each, rows tight
+	int					m_nPhotoW = 0, m_nPhotoH = 0, m_nPhotoFmt = 0;
 	double				m_fLastEndCallMs = 0.0;	// the last xrEndFrame call alone, wall time
 	int					m_nDumpIndex = 0;		// suffix, so a second dump keeps the first
 	int					m_nProjMode = 0;

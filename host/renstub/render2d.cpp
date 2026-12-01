@@ -171,6 +171,10 @@ namespace
 	// blit of a frame; published at present if anything was drawn.
 	int                     g_bPauseQuad = 1;
 	float                   g_fPauseTextWhite = 1.0f;	// +StubPauseTextWhite100
+	// THE EYE COPY CARRIES ALPHA WHILE THE HOLODECK SHOWS. The eye is cleared
+	// to transparent and only the hands are solid, so the room behind shows
+	// through; the copied eye drew solid and hid the room in that eye alone.
+	int                     g_bSnapAlpha = 0;
 	ID3D11Texture2D*        g_pOvlTex = nullptr;
 	ID3D11RenderTargetView* g_pOvlRTV = nullptr;
 	int   g_nOvlW = 0, g_nOvlH = 0;
@@ -483,6 +487,7 @@ namespace
 		"    float l = dot(o, float3(0.299f, 0.587f, 0.114f));\n"
 		"    return float4(o, gParams.x * a * saturate(l * 1.5f));\n"
 		"  }\n"
+		"  if (gSoft.w > 0.5f) return float4(c.rgb * gParams.yzw, c.a);\n"
 		"  return float4(c.rgb * gParams.yzw, gParams.x * a);\n"
 		"}\n";
 
@@ -1119,6 +1124,7 @@ static void DrawQuad(TexEntry* e, const D3D11_VIEWPORT& vp,
 		// the MASK text's brightness in the overlay: 0 black as the mode meant,
 		// 1 white - over a dimmed world, white reads. The tester asked for a colour.
 		p[10] = g_fPauseTextWhite;
+		p[11] = (e->bSnapValid && g_bSnapAlpha && g_pRTV != g_pOvlRTV) ? 1.0f : 0.0f;	// the eye copy keeps its alpha
 		g_pCtx->Unmap(g_pCB, 0);
 	}
 
@@ -1791,6 +1797,7 @@ void R2D_SetKeySoft(float f) { g_fKeySoft = (f > 0.0f) ? f : 0.0f; }
 void R2D_SetDump2D(int b) { g_bDump2D = b; }
 void R2D_SetTrace(int b) { g_bTrace2D = b; }
 void R2D_SetPauseQuad(int b) { g_bPauseQuad = b; }
+void R2D_SetSnapAlpha(int b) { g_bSnapAlpha = b ? 1 : 0; }
 void R2D_SetPauseTextWhite(float f) { g_fPauseTextWhite = (f < 0.0f) ? 0.0f : (f > 1.0f ? 1.0f : f); }
 int  R2D_OverlayEndFrame(ID3D11Texture2D** ppTex, int* pnW, int* pnH)
 {

@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <cstdio>
 #include <cstdarg>
+#include <share.h>		// _fsopen: a log nothing else can read is not a log
 
 namespace HostLog
 {
@@ -60,7 +61,9 @@ namespace HostLog
 		CreateDirectoryA(dir, nullptr);
 		strcpy_s(Dir(), MAX_PATH, dir);
 		sprintf_s(path, "%s\\%s.log", dir, pPrefix);
-		fopen_s(&File(), path, "w");
+		// Others may read it while the host runs (Setup's Collect logs, a
+		// player's "Send to Game Or Die" with the game still open).
+		File() = _fsopen(path, "w", _SH_DENYWR);
 		Msg("log: %s", path);
 	}
 

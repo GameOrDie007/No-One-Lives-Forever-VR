@@ -65,7 +65,7 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Product = 'No One Lives Forever VR'
 $ProductFile = 'No One Lives Forever VR'
-$Version = '1.4'
+$Version = '1.4.1'
 
 $Title = 'No One Lives Forever VR'
 $GameName = 'No One Lives Forever'
@@ -1102,12 +1102,38 @@ function Do-Collect {
     $work = Join-Path ([System.IO.Path]::GetTempPath()) ('nolf-vr-logs-' + $stamp)
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
     New-Item -ItemType Directory -Path $work | Out-Null
+    # Each file read with every kind of sharing allowed, so a log the game or
+    # the headset host is still writing comes along too (Copy-Item refuses a
+    # file that is open for writing, and one such file used to stop the whole
+    # collection: a player's report with the game still running had no logs).
+    # A file that still cannot be read is named in skipped.txt; nothing stops.
+    $copyShared = {
+        param([string] $src, [string] $dst)
+        try {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
+            $in = New-Object System.IO.FileStream($src, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+                ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+            try {
+                $out = [System.IO.File]::Create($dst)
+                try { $in.CopyTo($out) } finally { $out.Dispose() }
+            } finally { $in.Dispose() }
+        } catch {
+            Add-Content -LiteralPath (Join-Path $work 'skipped.txt') -Value ($src + ': ' + $_.Exception.Message) -Encoding UTF8
+        }
+    }
     $take = {
         param([string] $from, [string] $as)
         if (-not (Test-Path -LiteralPath $from)) { return }
         $dst = Join-Path $work $as
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
-        Copy-Item -LiteralPath $from -Destination $dst -Recurse -Force
+        $item = Get-Item -LiteralPath $from -Force
+        if ($item.PSIsContainer) {
+            $base = $item.FullName.TrimEnd('\')
+            foreach ($f in Get-ChildItem -LiteralPath $base -Recurse -File -Force) {
+                & $copyShared $f.FullName (Join-Path $dst $f.FullName.Substring($base.Length + 1))
+            }
+        } else {
+            & $copyShared $item.FullName $dst
+        }
     }
     $folders = Installed-VRFolders
     $n = 0
@@ -1132,7 +1158,7 @@ function Do-Collect {
     }
     foreach ($m in @('install', 'uninstall')) {
         $p = Join-Path ([System.IO.Path]::GetTempPath()) ('nolf-vr-' + $m + '.txt')
-        if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination $work }
+        if (Test-Path -LiteralPath $p) { & $copyShared $p (Join-Path $work (Split-Path -Leaf $p)) }
     }
     if ($Package -and (Test-Path -LiteralPath (Join-Path $Here 'setup-log.txt'))) { Copy-Item -LiteralPath (Join-Path $Here 'setup-log.txt') -Destination $work }
 

@@ -12,8 +12,14 @@
 #include <d3dcompiler.h>
 #include <cmath>
 #include <cstring>
+#include <string>
+#include <thread>
+#include <wincodec.h>
 
 #pragma comment(lib, "d3dcompiler.lib")
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "oleaut32.lib")
 
 using HostLog::Msg;
 
@@ -81,7 +87,7 @@ namespace
 	// eye-sized swapchain rather than cropped - cropping showed the middle of a
 	// huge image with the edges cut off.
 	const char* kBlitHLSL = R"(
-cbuffer Src : register(b0) { float4 gRect; };   // x, y, w, h in texels
+cbuffer Src : register(b0) { float4 gRect; float4 gOpt; };   // x, y, w, h in texels; gOpt.x 1 = keep the source alpha
 Texture2D    gTex : register(t0);
 SamplerState gSmp : register(s0);
 
@@ -114,7 +120,8 @@ float4 PSMain(VSOut i) : SV_TARGET
     uint2 dim;
     gTex.GetDimensions(dim.x, dim.y);
     float2 t = (gRect.xy + i.uv * gRect.zw) / float2(dim);
-    return gTex.SampleLevel(gSmp, t, 0);
+    float4 c = gTex.SampleLevel(gSmp, t, 0);
+    return float4(c.rgb, gOpt.x > 0.5 ? c.a : 1.0);
 }
 
 // Catmull-Rom upscale.
@@ -162,9 +169,12 @@ float4 PSUpscale(VSOut i) : SV_TARGET
 {
     uint2 dim;
     gTex.GetDimensions(dim.x, dim.y);
-    // The alpha as drawn: the Holodeck's room shows through where the game
-    // drew nothing, and a layer that ignores alpha ignores this too.
-    float a = gTex.SampleLevel(gSmp, (gRect.xy + i.uv * gRect.zw) / float2(dim), 0).a;
+    // The alpha as drawn only while the Holodeck shows (its room shows
+    // through where the game drew nothing); solid otherwise, because Virtual
+    // Desktop's runtime reads a projection layer's alpha even without the
+    // blend flag, and the world's glows leave alpha below 1 (1.4, a player
+    // on VDXR: the light glows lost their soft edges).
+    float a = gOpt.x > 0.5 ? gTex.SampleLevel(gSmp, (gRect.xy + i.uv * gRect.zw) / float2(dim), 0).a : 1.0;
     return float4(CatmullRom(gRect.xy + i.uv * gRect.zw, float2(dim)), a);
 }
 
@@ -196,7 +206,8 @@ float4 PSFxaa(VSOut i) : SV_TARGET
     float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
 
     // Leave flat areas untouched - only work on edges.
-    if ((lMax - lMin) < max(0.0312, lMax * 0.125)) return float4(cM, cM4.a);
+    float aOut = gOpt.x > 0.5 ? cM4.a : 1.0;
+    if ((lMax - lMin) < max(0.0312, lMax * 0.125)) return float4(cM, aOut);
 
     float2 dir;
     dir.x = -((lNW + lNE) - (lSW + lSE));
@@ -212,7 +223,7 @@ float4 PSFxaa(VSOut i) : SV_TARGET
                                  gTex.SampleLevel(gSmp, t + dir *  0.5, 0).rgb);
 
     float lB = dot(b, L);
-    return float4((lB < lMin || lB > lMax) ? a : b, cM4.a);
+    return float4((lB < lMin || lB > lMax) ? a : b, aOut);
 }
 )";
 
@@ -224,6 +235,115 @@ void HostDumpTexture(ID3D11Device* pDev, ID3D11DeviceContext* pCtx,
 					 ID3D11Texture2D* pTex, const char* pPath)
 {
 	DumpTexture(pDev, pCtx, pTex, pPath);
+}
+
+namespace
+{
+	// PHOTO MODE'S PICTURE. An eye's pixels read back, 4 bytes each with the
+	// rows packed tight. Only the 8-bit four-channel formats a runtime hands
+	// out for these swapchains; anything else says so and takes no picture.
+	bool ReadEyePixels(ID3D11Device* pDev, ID3D11DeviceContext* pCtx, ID3D11Texture2D* pTex,
+					   std::vector<uint8_t>& out, int& w, int& h, int& fmt)
+	{
+		D3D11_TEXTURE2D_DESC desc{};
+		pTex->GetDesc(&desc);
+		fmt = (int)desc.Format;
+		// Swapchain images are often the TYPELESS form (SteamVR: B8G8R8A8_TYPELESS).
+		if (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
+			desc.Format != DXGI_FORMAT_R8G8B8A8_TYPELESS &&
+			desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB &&
+			desc.Format != DXGI_FORMAT_B8G8R8A8_TYPELESS)
+		{
+			HostLog::Msg("photo: the eye's format (dxgi %d) is not one the picture can be made from", fmt);
+			return false;
+		}
+		D3D11_TEXTURE2D_DESC st = desc;
+		st.Usage = D3D11_USAGE_STAGING; st.BindFlags = 0;
+		st.CPUAccessFlags = D3D11_CPU_ACCESS_READ; st.MiscFlags = 0;
+		st.MipLevels = 1; st.ArraySize = 1; st.SampleDesc.Count = 1; st.SampleDesc.Quality = 0;
+		ID3D11Texture2D* pStage = nullptr;
+		if (FAILED(pDev->CreateTexture2D(&st, nullptr, &pStage)) || !pStage)
+		{
+			HostLog::Msg("photo: no staging texture (dxgi %d)", fmt);
+			return false;
+		}
+		pCtx->CopySubresourceRegion(pStage, 0, 0, 0, 0, pTex, 0, nullptr);
+		D3D11_MAPPED_SUBRESOURCE map{};
+		if (FAILED(pCtx->Map(pStage, 0, D3D11_MAP_READ, 0, &map))) { pStage->Release(); return false; }
+		w = (int)desc.Width; h = (int)desc.Height;
+		out.resize((size_t)w * h * 4);
+		for (int y = 0; y < h; ++y)
+			memcpy(&out[(size_t)y * w * 4], (uint8_t*)map.pData + (size_t)y * map.RowPitch, (size_t)w * 4);
+		pCtx->Unmap(pStage, 0);
+		pStage->Release();
+		return true;
+	}
+
+	// Both eyes side by side (left on the left), as a JPG at quality 92, on a
+	// thread of its own so the frame that took it does not wait for the file.
+	// A BMP of one eye was about 60 MB; this is a few MB for both.
+	void WritePhotoJpg(std::vector<uint8_t> L, std::vector<uint8_t> R, int w, int h, int fmt, std::string path)
+	{
+		const bool bRGBA = fmt == DXGI_FORMAT_R8G8B8A8_UNORM || fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+			|| fmt == DXGI_FORMAT_R8G8B8A8_TYPELESS;
+		const int W = w * 2;
+		const UINT stride = (UINT)W * 3;
+		std::vector<uint8_t> bgr((size_t)stride * h);
+		for (int y = 0; y < h; ++y)
+		{
+			uint8_t* d = &bgr[(size_t)y * stride];
+			for (int e = 0; e < 2; ++e)
+			{
+				const uint8_t* s = &(e ? R : L)[(size_t)y * w * 4];
+				for (int x = 0; x < w; ++x, s += 4, d += 3)
+				{
+					d[0] = bRGBA ? s[2] : s[0];
+					d[1] = s[1];
+					d[2] = bRGBA ? s[0] : s[2];
+				}
+			}
+		}
+		L.clear(); L.shrink_to_fit(); R.clear(); R.shrink_to_fit();
+
+		const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+		bool ok = false;
+		IWICImagingFactory* pF = nullptr;
+		IWICStream* pS = nullptr;
+		IWICBitmapEncoder* pE = nullptr;
+		IWICBitmapFrameEncode* pFr = nullptr;
+		IPropertyBag2* pBag = nullptr;
+		wchar_t wPath[MAX_PATH] = L"";
+		MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, wPath, MAX_PATH);
+		if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pF)))
+			&& SUCCEEDED(pF->CreateStream(&pS))
+			&& SUCCEEDED(pS->InitializeFromFilename(wPath, GENERIC_WRITE))
+			&& SUCCEEDED(pF->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &pE))
+			&& SUCCEEDED(pE->Initialize(pS, WICBitmapEncoderNoCache))
+			&& SUCCEEDED(pE->CreateNewFrame(&pFr, &pBag)))
+		{
+			PROPBAG2 opt{}; opt.pstrName = (LPOLESTR)L"ImageQuality";
+			VARIANT v; VariantInit(&v); v.vt = VT_R4; v.fltVal = 0.92f;
+			pBag->Write(1, &opt, &v);
+			WICPixelFormatGUID pf = GUID_WICPixelFormat24bppBGR;
+			ok = SUCCEEDED(pFr->Initialize(pBag))
+				&& SUCCEEDED(pFr->SetSize((UINT)W, (UINT)h))
+				&& SUCCEEDED(pFr->SetPixelFormat(&pf)) && IsEqualGUID(pf, GUID_WICPixelFormat24bppBGR)
+				&& SUCCEEDED(pFr->WritePixels((UINT)h, stride, (UINT)bgr.size(), bgr.data()))
+				&& SUCCEEDED(pFr->Commit()) && SUCCEEDED(pE->Commit());
+		}
+		if (pBag) pBag->Release();
+		if (pFr) pFr->Release();
+		if (pE) pE->Release();
+		if (pS) pS->Release();
+		if (pF) pF->Release();
+		if (SUCCEEDED(hrCo)) CoUninitialize();
+		if (ok) HostLog::Msg("photo: wrote %s (%dx%d, both eyes side by side)", path.c_str(), W, h);
+		else
+		{
+			DeleteFileA(path.c_str());
+			HostLog::Msg("photo: FAILED to write %s", path.c_str());
+		}
+	}
 }
 
 namespace
@@ -313,6 +433,17 @@ bool XrVr::CreateInstance()
 			if (szBook[0]) sprintf_s(szPath, "%s;%s", szBook, szFeat);
 			else strcpy_s(szPath, szFeat);
 			SetEnvironmentVariableA("XR_API_LAYER_PATH", szPath);
+			// ONE PROJECTION LAYER ON EVERY RUNTIME. On Virtual Desktop the
+			// layer would otherwise put the room on a projection layer of its
+			// own under ours, and a second projection layer is what some
+			// runtimes show in one eye only (the house trap from the Game Tome
+			// book, 20 Oct). A 1.4 player on VDXR saw the Holodeck in the left
+			// eye and black in the right. Merged, the room and our picture are
+			// one layer, as on every other runtime. A GOF_LAYER the player set
+			// themselves is left alone.
+			char szMode[16] = "";
+			if (!GetEnvironmentVariableA("GOF_LAYER", szMode, sizeof(szMode)))
+				SetEnvironmentVariableA("GOF_LAYER", "merged");
 		}
 		else
 			szFeat[0] = 0;
@@ -840,7 +971,7 @@ bool XrVr::CreateBlitter(ID3D11Device* pDevice)
 	pDevice->CreateSamplerState(&sd, &m_pSampler);
 
 	D3D11_BUFFER_DESC bd{};
-	bd.ByteWidth      = 16;
+	bd.ByteWidth      = 32;	// the source rectangle, then the options (keep alpha)
 	bd.Usage          = D3D11_USAGE_DYNAMIC;
 	bd.BindFlags      = D3D11_BIND_CONSTANT_BUFFER;
 	bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1177,6 +1308,11 @@ bool XrVr::SubmitEye(ID3D11DeviceContext* pCtx, ID3D11Texture2D* pSrc,
 				float* p = (float*)map.pData;
 				p[0] = (float)nSrcX; p[1] = (float)nSrcY;
 				p[2] = (float)nWidth; p[3] = (float)nHeight;
+				// The source's alpha is kept for panels (menus carry their
+				// see-through) and for the world while the Holodeck shows;
+				// any other world picture goes to the headset solid, as in 1.3.
+				p[4] = (bPanel || RoomShowing()) ? 1.0f : 0.0f;
+				p[5] = p[6] = p[7] = 0.0f;
 				pCtx->Unmap(m_pCB, 0);
 			}
 
@@ -1353,22 +1489,45 @@ bool XrVr::SubmitEye(ID3D11DeviceContext* pCtx, ID3D11Texture2D* pSrc,
 		}
 	}
 
-	if (m_bPhotoPending && nEye == 0)
+	// PHOTO MODE: the left eye is held, then the right eye of the same frame
+	// joins it and the pair is written side by side as a JPG.
+	if ((m_nPhotoStep == 1 && nEye == 0) || (m_nPhotoStep == 2 && nEye == 1))
 	{
-		m_bPhotoPending = false;
 		ID3D11Device* pDev = nullptr;
 		pCtx->GetDevice(&pDev);
 		if (pDev)
 		{
-			SYSTEMTIME st;
-			GetLocalTime(&st);
-			CreateDirectoryA("Screenshots", nullptr);
-			char path[MAX_PATH];
-			sprintf_s(path, "Screenshots\\NOLF-%04d%02d%02d-%02d%02d%02d.bmp",
-				st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-			DumpTexture(pDev, pCtx, eye.images[eye.acquired].texture, path);
+			if (m_nPhotoStep == 1)
+			{
+				m_nPhotoStep = ReadEyePixels(pDev, pCtx, eye.images[eye.acquired].texture,
+											 m_PhotoLeft, m_nPhotoW, m_nPhotoH, m_nPhotoFmt) ? 2 : 0;
+			}
+			else
+			{
+				std::vector<uint8_t> right;
+				int w = 0, h = 0, fmt = 0;
+				m_nPhotoStep = 0;
+				if (ReadEyePixels(pDev, pCtx, eye.images[eye.acquired].texture, right, w, h, fmt)
+					&& w == m_nPhotoW && h == m_nPhotoH && fmt == m_nPhotoFmt)
+				{
+					SYSTEMTIME st;
+					GetLocalTime(&st);
+					CreateDirectoryA("Screenshots", nullptr);
+					char path[MAX_PATH];
+					sprintf_s(path, "Screenshots\\NOLF-%04d%02d%02d-%02d%02d%02d.jpg",
+						st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+					std::thread(WritePhotoJpg, std::move(m_PhotoLeft), std::move(right), w, h, fmt,
+								std::string(path)).detach();
+				}
+				else
+					Msg("photo: the right eye did not match the left (%dx%d dxgi %d vs %dx%d dxgi %d) - no picture",
+						w, h, fmt, m_nPhotoW, m_nPhotoH, m_nPhotoFmt);
+				m_PhotoLeft = std::vector<uint8_t>();
+			}
 			pDev->Release();
 		}
+		else
+			m_nPhotoStep = 0;
 	}
 
 	XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };

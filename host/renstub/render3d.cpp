@@ -15895,6 +15895,7 @@ void R3D_SetHolodeck(int b)
 	const int n = b ? 1 : 0;
 	if (n != g_bHolodeck) Log("  R3D HOLODECK: %s", n ? "on - only the hands and the gun, over the room" : "off");
 	g_bHolodeck = n;
+	R2D_SetSnapAlpha(n);
 }
 void R3D_SetTable(int bOn, const float* pX16, int nPins, const float* pPins, float fNear)
 {
