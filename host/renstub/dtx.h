@@ -57,8 +57,9 @@ struct DtxInfo
 	// world polygon's texel coordinates are in the SMALLER texture's units.
 	// TEX/SIGNS/GERMAN/GSIGN009.DTX (the Berlin gate booth's GEFAHR sign) is
 	// 128x128 with offset 1: divided by 128 its polygon showed one quarter of
-	// the sign at twice the size. 0 for the compressed formats, which the
-	// byte does not govern.
+	// the sign at twice the size. The compressed formats carry it too: the
+	// paintings (TEX/OBJECTS/OBJ05-06, DXT1, offset 1) showed a quarter of
+	// their frame at twice the size until it was applied to them as well.
 	uint32_t	nUVShift;
 	uint32_t	nFormat;		// the file's own format identifier
 	uint32_t	nFlags;			// the header's flags word (+0x10). 0x80 is

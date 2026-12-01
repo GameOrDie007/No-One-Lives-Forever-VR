@@ -510,6 +510,7 @@ namespace
 	// outside; the defaults are the middle of the half at the fit scale, which
 	// is what a symmetric frustum would give.
 	float g_fEyeCentreX[2] = { 0.0f, 0.0f };
+	float g_fMenuParallax = 0.0f;	// NDC, half the disparity of the main menu's text
 	float g_fEyeCentreY[2] = { 0.0f, 0.0f };
 	float g_fStereoScale   = 1.0f;
 	// WHERE THE 2D LAYER SITS IN DEPTH. Placed on each eye's forward ray it
@@ -547,6 +548,12 @@ namespace
 	// was in the world while the eye buffer turns. Set per frame by the
 	// caller from the head pose and the eye's frustum tans.
 	float g_fLockDX[2] = { 0.0f, 0.0f };
+	// THE HUD FOLLOWS YOU GENTLY (house standard 32). The play HUD's offset in
+	// each eye, NDC, from R2D_UpdateHudFollow. Mode from the client
+	// (R2D_SetHudFollow): 0 locked to the view, 1 follows you, 2 fixed in the room.
+	int   g_nHudFollow = 0;
+	float g_fHudDX[2] = { 0.0f, 0.0f };
+	float g_fHudDY[2] = { 0.0f, 0.0f };
 	float g_fLockDY[2] = { 0.0f, 0.0f };
 	// THE MENU ZOOM, and the anchor it zooms about.
 	//
@@ -1484,7 +1491,9 @@ void R2D_BlitStereo(const void* pKey,
 		// both centres are still zero: the halves there come out pixel
 		// identical, measured. It would show on the PAUSE menu, which inherits
 		// the centres of the world drawn a moment earlier.
-		const float cx = g_bMenu ? 0.0f : g_fEyeCentreX[nEye];
+		// The one exception is the main menu with Cate in depth: the 3D card has
+		// moved toward the player, and the text on it has to move with it.
+		const float cx = g_bMenu ? (nEye == 0 ? g_fMenuParallax : -g_fMenuParallax) : g_fEyeCentreX[nEye];
 		const float cy = g_bMenu ? 0.0f : g_fEyeCentreY[nEye];
 		// WHERE THIS PRIMITIVE ACTUALLY LANDS, and what it is multiplied by.
 		// "the surface holds the title screen and the screen is black" cannot
@@ -1525,8 +1534,13 @@ void R2D_BlitStereo(const void* pKey,
 		const float fLockY = bPauseArt ? g_fLockDY[nEye] : 0.0f;
 		// Not for the menu (flat by design) nor the pause art (its own quad).
 		const float fConv = (g_bMenu || bPauseArt) ? 0.0f : ConvergeNdc(nEye);
-		float qx0 = cx + fShift + fLockX + fConv + fLx0 * fSx, qy0 = cy + fLockY + fLy0 * fSy;
-		float qx1 = cx + fShift + fLockX + fConv + fLx1 * fSx, qy1 = cy + fLockY + fLy1 * fSy;
+		// THE PLAY HUD ONLY follows gently: never a menu or its art, a fade (cover)
+		// or a whole-screen picture (a scope or a loading screen stays on the eye).
+		const bool bHudArt = !g_bMenu && !g_bMenuFit && !bCover && !bWholeScreen;
+		const float fHudX = bHudArt ? g_fHudDX[nEye] : 0.0f;
+		const float fHudY = bHudArt ? g_fHudDY[nEye] : 0.0f;
+		float qx0 = cx + fShift + fLockX + fHudX + fConv + fLx0 * fSx, qy0 = cy + fLockY + fHudY + fLy0 * fSy;
+		float qx1 = cx + fShift + fLockX + fHudX + fConv + fLx1 * fSx, qy1 = cy + fLockY + fHudY + fLy1 * fSy;
 		// g_bMenu, NOT g_bMenuFit, AND THE DIFFERENCE IS THE WHOLE SAFETY
 		// ARGUMENT. g_bMenuFit is true for any folder's art wherever it is
 		// shown, INCLUDING the pause menu over a live world. The 3D half of
@@ -1634,6 +1648,7 @@ void R2D_MapWaitLine(char* out, int n)
 }
 void R2D_SetHudDepthCm(float f) { g_fHudDepthCm = f; }
 void R2D_SetMenuScale(float f) { g_fMenuScale = (f > 0.0f) ? f : 0.0f; }
+void R2D_SetMenuParallax(float f) { g_fMenuParallax = f; }
 void R2D_SetPauseScale(float f) { g_fPauseScale = (f > 0.0f) ? f : 0.0f; }
 void R2D_SetPauseShift(float f) { g_fPauseShiftX = f; }
 void R2D_SetWorldLock(int nHalf, float fDX, float fDY)
@@ -1691,6 +1706,73 @@ void R2D_UpdateWorldLock(int nHalf, const float* pTan4, int bPause)
 	const float dPitch = fPitch - s_fPitch0;
 	g_fLockDX[nHalf] = -tanf(dYaw   * kD2R) * 2.0f / (tr - tl);
 	g_fLockDY[nHalf] = -tanf(dPitch * kD2R) * 2.0f / (tu - td);
+}
+// THE HUD FOLLOWS YOU GENTLY (house standard 32), called from every world scene
+// with that eye's frustum tans. The HUD has a direction in the room (its anchor);
+// the eye is turned from it by the head's yaw and pitch since, cancelled in NDC as
+// the pause menu's lock is (tan of the angle over half the eye's tangent span).
+// Follows you: small turns leave it where it is; past 35 degrees of yaw or 25 of
+// pitch the anchor glides back to the head (a 0.18 s ease) until it is within 1.5
+// degrees. Fixed in the room: never, except after a recenter (a jump of over 30
+// degrees in one frame). Locked to the view: no offset, as before.
+// The head is in tracking space, so a stick turn turns the HUD with you.
+extern "C" __declspec(dllexport) void __cdecl R2D_SetHudFollow(int nMode)
+{
+	if (nMode < 0 || nMode > 2) nMode = 0;
+	if (nMode != g_nHudFollow && g_pfnLog)
+		g_pfnLog("  R2D: HUD %s", nMode == 1 ? "follows you" : nMode == 2 ? "fixed in the room" : "locked to the view");
+	g_nHudFollow = nMode;
+}
+void R2D_UpdateHudFollow(int nHalf, const float* pTan4)
+{
+	static bool   s_bHave = false, s_bCatch = false;
+	static float  s_fYaw0 = 0.0f, s_fPitch0 = 0.0f, s_fLastYaw = 0.0f;
+	static int    s_nMode = -1;
+	static LARGE_INTEGER s_tLast = {}, s_tFreq = {};
+	static long   s_nSaid = 0;
+	if (nHalf < 0 || nHalf > 1) return;
+	g_fHudDX[nHalf] = g_fHudDY[nHalf] = 0.0f;
+	float fYaw = 0.0f, fPitch = 0.0f;
+	if (g_nHudFollow == 0 || !pTan4 || !VRB_HeadYawPitch(&fYaw, &fPitch))
+	{
+		s_bHave = false; s_bCatch = false; s_nMode = g_nHudFollow;
+		return;
+	}
+	const float tl = pTan4[0], tr = pTan4[1], tu = pTan4[2], td = pTan4[3];
+	if (!(tr > tl && tu > td)) return;
+	if (!s_tFreq.QuadPart) QueryPerformanceFrequency(&s_tFreq);
+	LARGE_INTEGER tNow; QueryPerformanceCounter(&tNow);
+	float dt = s_tLast.QuadPart ? (float)((double)(tNow.QuadPart - s_tLast.QuadPart) / (double)s_tFreq.QuadPart) : 0.0f;
+	s_tLast = tNow;
+	if (dt < 0.0f || dt > 0.25f) dt = 0.0f;
+	auto Wrap = [](float a) { while (a > 180.0f) a -= 360.0f; while (a < -180.0f) a += 360.0f; return a; };
+	// A new mode, the first frame, or a recenter (the yaw jumps): the HUD in front.
+	const bool bJump = s_bHave && fabsf(Wrap(fYaw - s_fLastYaw)) > 30.0f;
+	if (!s_bHave || s_nMode != g_nHudFollow || bJump)
+	{
+		s_bHave = true; s_bCatch = false; s_nMode = g_nHudFollow;
+		s_fYaw0 = fYaw; s_fPitch0 = fPitch;
+		if (g_pfnLog && s_nSaid < 6) { ++s_nSaid; g_pfnLog("  R2D: HUD placed in front (yaw %.1f pitch %.1f)%s", fYaw, fPitch, bJump ? ", after a recenter" : ""); }
+	}
+	s_fLastYaw = fYaw;
+	float dYaw = Wrap(fYaw - s_fYaw0), dPitch = fPitch - s_fPitch0;
+	if (g_nHudFollow == 1)
+	{
+		if (!s_bCatch && (fabsf(dYaw) > 35.0f || fabsf(dPitch) > 25.0f)) s_bCatch = true;
+		if (s_bCatch)
+		{
+			const float k = 1.0f - expf(-dt / 0.18f);
+			s_fYaw0 = Wrap(s_fYaw0 + dYaw * k); s_fPitch0 += dPitch * k;
+			dYaw = Wrap(fYaw - s_fYaw0); dPitch = fPitch - s_fPitch0;
+			if (fabsf(dYaw) < 1.5f && fabsf(dPitch) < 1.5f) s_bCatch = false;
+		}
+	}
+	// Past 80 degrees it is out of the eye anyway; tan() must not run away.
+	const float kD2R = 0.01745329f;
+	const float fY = dYaw > 80.0f ? 80.0f : dYaw < -80.0f ? -80.0f : dYaw;
+	const float fP = dPitch > 80.0f ? 80.0f : dPitch < -80.0f ? -80.0f : dPitch;
+	g_fHudDX[nHalf] = -tanf(fY * kD2R) * 2.0f / (tr - tl);
+	g_fHudDY[nHalf] = -tanf(fP * kD2R) * 2.0f / (tu - td);
 }
 void R2D_SetMenuZoom(float f, float ax, float ay)
 {

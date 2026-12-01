@@ -40,6 +40,12 @@ namespace
 	HANDLE           g_hOvl      = nullptr;
 	uint32_t g_nOvlW = 0, g_nOvlH = 0, g_nOvlSerial = 0;
 	long     g_nOvlDropped = 0;
+	// the scope's picture for the observer view, made on first use
+	ID3D11Texture2D* g_pScopeSh    = nullptr;
+	IDXGIKeyedMutex* g_pScopeMutex = nullptr;
+	HANDLE           g_hScopeSh    = nullptr;
+	uint32_t g_nScopeShW = 0, g_nScopeSerial = 0;
+	bool     g_bScopeShFailed = false;
 
 	// ONE key, taken and released by both sides.
 	//
@@ -194,6 +200,54 @@ void ES_PublishOverlay(ID3D11Texture2D* pTex)
 	g_pOvlMutex->ReleaseSync(kKey);
 }
 uint32_t ES_OverlaySerial() { return g_nOvlSerial; }
+
+uint32_t ES_PublishScope(ID3D11Texture2D* pTex)
+{
+	if (!g_pDev || !g_pCtx || !pTex || g_bScopeShFailed) return 0;
+	D3D11_TEXTURE2D_DESC sd{};
+	pTex->GetDesc(&sd);
+	if (g_pScopeSh && g_nScopeShW != sd.Width)
+	{
+		if (g_pScopeMutex) { g_pScopeMutex->Release(); g_pScopeMutex = nullptr; }
+		g_pScopeSh->Release(); g_pScopeSh = nullptr;
+		if (g_hScopeSh) { CloseHandle(g_hScopeSh); g_hScopeSh = nullptr; }
+	}
+	if (!g_pScopeSh)
+	{
+		D3D11_TEXTURE2D_DESC td{};
+		td.Width = sd.Width; td.Height = sd.Height; td.MipLevels = 1; td.ArraySize = 1;
+		td.Format = sd.Format; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+		td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+		td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+		HRESULT hr = g_pDev->CreateTexture2D(&td, nullptr, &g_pScopeSh);
+		IDXGIResource1* pR = nullptr;
+		if (SUCCEEDED(hr) && g_pScopeSh
+			&& SUCCEEDED(hr = g_pScopeSh->QueryInterface(__uuidof(IDXGIResource1), (void**)&pR)) && pR)
+		{
+			hr = pR->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+										VRSHARED_SCOPETEX_NAME, &g_hScopeSh);
+			pR->Release();
+		}
+		if (SUCCEEDED(hr) && g_hScopeSh)
+			hr = g_pScopeSh->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&g_pScopeMutex);
+		if (FAILED(hr) || !g_pScopeSh || !g_hScopeSh || !g_pScopeMutex)
+		{
+			if (Log) Log("  ES: the scope texture for the observer view did not come up (hr=%08X); not tried again", (unsigned)hr);
+			if (g_pScopeMutex) { g_pScopeMutex->Release(); g_pScopeMutex = nullptr; }
+			if (g_pScopeSh)    { g_pScopeSh->Release();    g_pScopeSh = nullptr; }
+			if (g_hScopeSh)    { CloseHandle(g_hScopeSh);  g_hScopeSh = nullptr; }
+			g_bScopeShFailed = true;
+			return 0;
+		}
+		g_nScopeShW = sd.Width;
+		if (Log) Log("  ES: scope picture %ux%u as %ls, for the observer view", sd.Width, sd.Height, VRSHARED_SCOPETEX_NAME);
+	}
+	if (g_pScopeMutex->AcquireSync(kKey, 0) != S_OK) return 0;
+	g_pCtx->CopyResource(g_pScopeSh, pTex);
+	++g_nScopeSerial;
+	g_pScopeMutex->ReleaseSync(kKey);
+	return g_nScopeSerial;
+}
 bool ES_OverlaySize(uint32_t* pnW, uint32_t* pnH)
 {
 	if (!g_pOvl) return false;
@@ -204,6 +258,10 @@ bool ES_OverlaySize(uint32_t* pnW, uint32_t* pnH)
 
 void ES_Destroy()
 {
+	if (g_pScopeMutex) { g_pScopeMutex->Release(); g_pScopeMutex = nullptr; }
+	if (g_pScopeSh)    { g_pScopeSh->Release();    g_pScopeSh = nullptr; }
+	if (g_hScopeSh)    { CloseHandle(g_hScopeSh);  g_hScopeSh = nullptr; }
+	g_nScopeShW = 0; g_bScopeShFailed = false;
 	if (g_pOvlMutex) { g_pOvlMutex->Release(); g_pOvlMutex = nullptr; }
 	if (g_pOvl)      { g_pOvl->Release();      g_pOvl = nullptr; }
 	if (g_hOvl)      { CloseHandle(g_hOvl);    g_hOvl = nullptr; }

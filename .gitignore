@@ -55,3 +55,7 @@ dist/
 
 # written by the host at startup for the launcher (the headset's recommended eye size)
 headset-eye.txt
+
+# The Game Or Die Features layer (the Holodeck), closed, built in its own
+# project and dropped in here for make-release: features/GameOrDieFeatures.*
+features/

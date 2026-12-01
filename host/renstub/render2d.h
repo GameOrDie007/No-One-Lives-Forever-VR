@@ -91,6 +91,7 @@ void R2D_SetHudDepthCm(float f);	// 0 = infinity
 // wider screen behind filler bars, so fitting the WHOLE layout into an eye
 // spends 28% of it on bars and shrinks the menu by 1.387.
 void R2D_SetMenuScale(float f);
+void R2D_SetMenuParallax(float f);
 void R2D_SetPauseScale(float f);
 void R2D_SetPauseShift(float f);
 // NDC offset that cancels head movement for the pause menu, per half.
@@ -98,6 +99,8 @@ void R2D_SetWorldLock(int nHalf, float fDX, float fDY);
 // Compute the lock from the head pose; call per interface scene with that
 // eye's tans, and with bPause 0 from world scenes to release it.
 void R2D_UpdateWorldLock(int nHalf, const float* pTan4, int bPause);
+// The play HUD following the head gently (house standard 32); every world scene.
+void R2D_UpdateHudFollow(int nHalf, const float* pTan4);
 void R2D_SetMenuZoom(float f, float ax, float ay);
 
 // The engine wrote into a surface, so its texture is stale.

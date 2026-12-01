@@ -10,7 +10,7 @@
 #
 #   Setup.bat           install (or update): this script with no switch
 #   Uninstall.bat       -Uninstall: removes everything it installed; your saved
-#                       games, settings and Game Manual notes are kept
+#                       games, settings and Game Tome notes are kept
 #   Collect logs.bat    -Collect: zips the logs onto your desktop to send us
 #
 # Safe to run again at any time: it never overwrites a saved game, a setting or
@@ -65,7 +65,7 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Product = 'No One Lives Forever VR'
 $ProductFile = 'No One Lives Forever VR'
-$Version = '1.3.3'
+$Version = '1.4'
 
 $Title = 'No One Lives Forever VR'
 $GameName = 'No One Lives Forever'
@@ -85,10 +85,19 @@ $Here = (Resolve-Path -LiteralPath $PSScriptRoot).ProviderPath
 # an installed VR folder (Uninstall, Collect logs), this script sits in VR\tools.
 $Package = $null
 if (Test-Path -LiteralPath (Join-Path $Here 'game\Modernizer.rez')) { $Package = $Here }
+# A zip unpacked with Explorer marks every file inside as downloaded from the
+# internet, and copies keep the mark. Windows then stops the VR host at launch
+# behind a security prompt that a player in a headset never sees, and the start
+# fails with "the operation was canceled by the user". The player chose to run
+# this package; clearing the mark on its own files is what Unblock in the
+# file's Properties does, by hand.
+if ($Package) {
+    try { Get-ChildItem -LiteralPath $Package -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue } catch { }
+}
 
-# The player's own, never removed: saved games, settings, the Game Manual's
-# notes and ribbon.
-$Keep = @('game\Save', 'game\autoexec.cfg', 'game\vrobserver.cfg', 'GameTome\ink.txt', 'GameTome\place.txt')
+# The player's own, never removed: saved games (and the online record in
+# Save), settings, the Holodeck's fit, the Game Tome's notes and ribbon.
+$Keep = @('game\Save', 'game\autoexec.cfg', 'game\vrobserver.cfg', 'game\nolf-calibration.txt', 'GameTome\ink.txt', 'GameTome\place.txt')
 
 # --- the log --------------------------------------------------------------------
 
@@ -778,7 +787,7 @@ function Copy-Game([string] $vr) {
         $rc = @($src, $game, '/E', '/XO', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/XF') + $SkipFiles + @('/XD') + ($SkipDirs | ForEach-Object { Combine-Path $src $_ })
         $null = & robocopy @rc
         if ($LASTEXITCODE -ge 8) { throw ('copying the game failed (robocopy ' + $LASTEXITCODE + ')') }
-        # An earlier NOLF VR's Game Manual notes, beside its game folder.
+        # An earlier NOLF VR's Game Tome notes, beside its game folder.
         $oldBook = Combine-Path (Split-Path -Parent $src) 'GameTome'
         foreach ($n in @('ink.txt', 'place.txt')) {
             $from = Combine-Path $oldBook $n
@@ -786,7 +795,7 @@ function Copy-Game([string] $vr) {
             if ((Test-Path -LiteralPath $from) -and -not (Test-Path -LiteralPath $to)) {
                 New-Item -ItemType Directory -Force -Path (Join-Path $vr 'GameTome') | Out-Null
                 Copy-Item -LiteralPath $from -Destination $to -Force
-                Log ('  Your Game Manual notes (' + $n + ') brought over')
+                Log ('  Your Game Tome notes (' + $n + ') brought over')
             }
         }
     } elseif ($already) {
@@ -948,7 +957,7 @@ function Install-Here {
     Set-Content -LiteralPath (Join-Path $vr 'install-manifest.txt') -Value (@(
         ('# ' + $Product + ' ' + $Version + ', installed ' + (Get-Date -Format 'yyyy-MM-dd HH:mm')),
         ('# game: ' + $(if ($Sources.ContainsKey('Install')) { $Sources['Install'] } elseif ($Sources.ContainsKey('Previous')) { $Sources['Previous'] } else { 'the discs' })),
-        '# Uninstall removes exactly these files.  Saved games, settings and Game Manual notes are not in it.') + $manifest) -Encoding UTF8
+        '# Uninstall removes exactly these files.  Saved games, settings and Game Tome notes are not in it.') + $manifest) -Encoding UTF8
     Remember-VRFolder $vr $true
     return $vr
 }
@@ -1056,13 +1065,13 @@ function Do-Uninstall {
         # What the game and the host wrote that is not the player's: logs, the
         # headset's eye size, crash notes.
         foreach ($d in @('game\logs', 'logs')) { $p = Join-Path $vr $d; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
-        foreach ($f in @('headset-eye.txt', 'flat-fallback.txt', 'host\GameTome\GameTomeLayer_log.txt', 'game\Debug.log', 'game\crash.txt', 'game\FontData.fnt')) {
+        foreach ($f in @('headset-eye.txt', 'flat-fallback.txt', 'host\GameTome\GameTomeLayer_log.txt', 'host\features\GameOrDieFeatures_log.txt', 'game\Debug.log', 'game\crash.txt', 'game\FontData.fnt')) {
             $p = Join-Path $vr $f; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
         }
         Remove-Empty $vr
         if (Test-Path -LiteralPath $vr) {
             Set-Content -LiteralPath (Join-Path $vr 'Your saves are kept here.txt') -Value @(
-                ($Product + ' was uninstalled.  Your saved games, settings and Game Manual'),
+                ($Product + ' was uninstalled.  Your saved games, settings and Game Tome'),
                 'notes are kept here, and come back if you install it again.',
                 'Delete this VR folder to remove them too.') -Encoding ASCII
             Log '  Your saved games and settings are kept there.'
@@ -1118,7 +1127,7 @@ function Do-Collect {
             Get-ChildItem -LiteralPath $gl -File -Filter 'renstub*.log' | Sort-Object LastWriteTime -Descending | Select-Object -First 2 |
                 ForEach-Object { & $take $_.FullName ($tag + '\game\' + $_.Name) }
         }
-        foreach ($f in @('game\autoexec.cfg', 'game\crash.txt', 'host\GameTome\GameTomeLayer_log.txt', 'flat-fallback.txt')) { & $take (Join-Path $vr $f) ($tag + '\' + $f) }
+        foreach ($f in @('game\autoexec.cfg', 'game\crash.txt', 'host\GameTome\GameTomeLayer_log.txt', 'host\features\GameOrDieFeatures_log.txt', 'game\nolf-calibration.txt', 'flat-fallback.txt')) { & $take (Join-Path $vr $f) ($tag + '\' + $f) }
         Log ('Logs from ' + $vr)
     }
     foreach ($m in @('install', 'uninstall')) {

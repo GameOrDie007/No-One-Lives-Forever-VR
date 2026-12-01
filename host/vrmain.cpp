@@ -144,6 +144,8 @@ namespace
 		g_pShared->fHeadPosZ      = pos.z;
 		g_pShared->fIpdMeters     = xr.Ipd();
 		g_pShared->fDisplayHz     = xr.DisplayHz();
+		if (g_pShared->nVersion >= 23)
+			g_pShared->nRefreshCount = (uint32_t)xr.RefreshRates(g_pShared->fRefreshRates, 8);
 		g_pShared->fFovLeftRad    = fov.angleLeft;
 		g_pShared->fFovRightRad   = fov.angleRight;
 		g_pShared->fFovUpRad      = fov.angleUp;
@@ -413,15 +415,23 @@ int main(int argc, char** argv)
 	// rate): the game runs at the headset's own rate, so the headset is not
 	// asked down to 90 Hz.
 	int nMatchRefresh = 0;
+	// --refresh-hz N (VR Options > Graphics > Refresh rate, saved as
+	// VRRefreshHz): the rate asked for at the start, the nearest on offer. The
+	// game can change it afterwards through the block (v23). 0: 90 as before.
+	float fRefreshHz = 0.0f;
 	// ALT+ENTER (the observer view as a window): how it was left, and the file to
 	// remember it in (both from the launcher).
 	int nObserverWindowed = 0;
 	const char* pszObserverSave = nullptr;
 	float fSpecSmooth = 0.35f, fSpecZoom = 0.78f;
+	// --menu-stereo 0: menus back on the old quad layer (left half to both eyes).
+	int nMenuStereo3D = 1;
 	for (int i = 1; i + 1 < argc; ++i)
 	{
+		if (!strcmp(argv[i], "--menu-stereo"))     nMenuStereo3D = atoi(argv[i + 1]);
 		if (!strcmp(argv[i], "--spectator"))        nSpectator  = atoi(argv[i + 1]);
 		if (!strcmp(argv[i], "--match-refresh"))    nMatchRefresh = atoi(argv[i + 1]);
+		if (!strcmp(argv[i], "--refresh-hz"))       fRefreshHz = (float)atof(argv[i + 1]);
 		if (!strcmp(argv[i], "--observer-windowed")) nObserverWindowed = atoi(argv[i + 1]);
 		if (!strcmp(argv[i], "--observer-save"))     pszObserverSave = argv[i + 1];
 		if (!strcmp(argv[i], "--flat-file"))         g_pszFlatFile = argv[i + 1];
@@ -446,6 +456,8 @@ int main(int argc, char** argv)
 	xr.SetProjMode(nProjMode);
 	xr.SetAntiAlias(bAntiAlias);
 	xr.SetMenuPanel(fMenuWidth, fMenuDist);
+	xr.SetPanelStereo(nMenuStereo3D != 0);
+	Msg("menus: %s", nMenuStereo3D ? "a world-locked panel drawn into each eye from its own half" : "the flat quad layer (--menu-stereo 0)");
 	Msg("anti-aliasing: %s", bAntiAlias ? "FXAA" : "off");
 	Msg("pose lag %.0f ms, vertical FOV scale %.2f, projection mode %d%s",
 		fPoseLagMs, fFovYScale, nProjMode,
@@ -751,7 +763,16 @@ int main(int argc, char** argv)
 		if (!bAskedRefresh)
 		{
 			bAskedRefresh = true;
-			if (nMatchRefresh) Msg("display refresh: left as the headset has it (match headset refresh rate is on)");
+			if (nMatchRefresh)
+			{
+				Msg("display refresh: left as the headset has it (match headset refresh rate is on)");
+				xr.RequestRefreshRate(0.0f);	// lists the rates, asks for none
+			}
+			else if (fRefreshHz > 0.0f)
+			{
+				xr.RequestRefreshRate(0.0f);	// lists the rates, asks for none
+				xr.RequestNearestRate(fRefreshHz);
+			}
 			else xr.RequestRefreshRate(90.0f);
 			// Actions must be attached to a live session, so this cannot go
 			// alongside the swapchains.
@@ -759,6 +780,19 @@ int main(int argc, char** argv)
 		}
 
 		xr.UpdateActions();
+
+		// THE REFRESH-RATE ROW (block v23): the game asked for a rate.
+		if (g_pShared && g_pShared->nVersion >= 23)
+		{
+			static uint32_t s_nWantSeen = 0;
+			const uint32_t nW = g_pShared->nRefreshWantSerial;
+			if (nW != s_nWantSeen)
+			{
+				s_nWantSeen = nW;
+				const float fWant = g_pShared->fRefreshWant;
+				if (fWant > 1.0f) xr.RequestNearestRate(fWant);
+			}
+		}
 
 		// The client's haptic requests (block v17): one pulse per new serial.
 		if (g_pShared && g_pShared->nVersion >= 17)
@@ -1239,6 +1273,19 @@ int main(int argc, char** argv)
 						Msg("dump: armed for 5 s from now (the world is up)");
 					}
 				}
+				// NOLFVR_DUMP_MENU=1 (desk only): the same pictures 5 s into the first
+				// menu, to see what each eye of the menu panel received.
+				{
+					static const bool s_bMenuDumpOn = [] {
+						char v[8] = { 0 };
+						return GetEnvironmentVariableA("NOLFVR_DUMP_MENU", v, sizeof(v)) > 0 && v[0] == '1';
+					}();
+					if (s_bMenuDumpOn && bMenu && !bDumped && fDumpAtMs > 1e17)
+					{
+						fDumpAtMs = HostLog::NowMs() + 5000.0;
+						Msg("dump: armed for 5 s from now (a menu is up)");
+					}
+				}
 				if (bMenu) xr.UpdateMenuAnchor();
 
 				// Desktop preview - the right eye, or the whole menu. Presented
@@ -1251,6 +1298,17 @@ int main(int argc, char** argv)
 				}
 				bHaveImage = a && b;
 				if (bHaveImage) ++nPresented;
+
+				// Photo mode's trigger: the game sets this event, the next left
+				// eye goes to Screenshots\.
+				{
+					static HANDLE s_hPhoto = CreateEventA(nullptr, FALSE, FALSE, "NOLFVR_PhotoShot");
+					if (s_hPhoto && WaitForSingleObject(s_hPhoto, 0) == WAIT_OBJECT_0)
+					{
+						xr.RequestPhoto();
+						Msg("photo: the next left eye goes to Screenshots");
+					}
+				}
 
 				// Dump what the runtime actually received, once, well after
 				// startup so there is time to load a level first.
@@ -1327,6 +1385,9 @@ int main(int argc, char** argv)
 			}
 		}
 		if (bMirror && !bPauseQuad) mirror.SetPauseOverlay(nullptr);
+		// THE SCOPE ON THE DESKTOP (block v23): while the renderer publishes it.
+		if (bMirror)
+			mirror.SetScope((sharedFrame.IsOpen() && !bInMenu) ? sharedFrame.TryGetScope(GetTickCount()) : nullptr);
 		if (bPauseQuad != bWasPauseQuad)
 		{
 			bWasPauseQuad = bPauseQuad;
@@ -1376,6 +1437,128 @@ int main(int argc, char** argv)
 				g_pShared->fPointer[h][1] = fy;
 				g_pShared->nPointer[h] = nHit;
 			}
+		}
+		// GRAB A PANEL TO MOVE IT: a bar under the menu or pause panel while a
+		// hand points at the panel; trigger on the bar, move the hand, let go.
+		// The panel stays upright and turned to the head, 0.4 to 3 m away, and
+		// stays where it is put for the session; a recenter puts it back.
+		if (g_pShared && sharedFrame.IsOpen())
+		{
+			static int s_nGrabHand = -1, s_nGrabWhich = 0;
+			static float s_fGrabT = 0.0f, s_fGrabLx = 0.0f, s_fGrabLy = 0.0f;
+			static bool s_bTrigWas[2] = { false, false };
+			// which panel: 2 the pause panel, 1 the menu panel, 0 none
+			int nWhich = 0;
+			XrPosef panel{};
+			float fPW = xr.MenuWidth(), fPH = 0.0f;
+			if (bPauseQuad && xr.PauseAnchored() && xr.OverlayChainW() > 0)
+			{ nWhich = 2; panel = xr.PausePose(); fPH = fPW * (float)xr.OverlayChainH() / (float)xr.OverlayChainW(); }
+			else if (bInMenu && xr.MenuAnchored() && xr.ChainW() > 0)
+			{ nWhich = 1; panel = xr.MenuPose(); fPH = fPW * (float)xr.ChainH() / (float)xr.ChainW(); }
+			if (nWhich != s_nGrabWhich) s_nGrabHand = -1;	// the panel changed under the hand
+			if (nWhich)
+			{
+				auto Rot = [](const XrQuaternionf& q, float x, float y, float z, float o[3]) {
+					const float cx = q.y * z - q.z * y, cy = q.z * x - q.x * z, cz = q.x * y - q.y * x;
+					const float dx = q.y * cz - q.z * cy, dy = q.z * cx - q.x * cz, dz = q.x * cy - q.y * cx;
+					o[0] = x + 2.0f * (q.w * cx + dx); o[1] = y + 2.0f * (q.w * cy + dy); o[2] = z + 2.0f * (q.w * cz + dz);
+				};
+				const float kGap = 0.035f, kBarH = 0.022f, kBarW = 0.30f;	// metres, and a share of the width
+				float up[3], rt[3];
+				Rot(panel.orientation, 0.0f, 1.0f, 0.0f, up);
+				Rot(panel.orientation, 1.0f, 0.0f, 0.0f, rt);
+				XrPosef bar = panel;
+				const float fDown = fPH * 0.5f + kGap + kBarH * 0.5f;
+				bar.position.x -= up[0] * fDown; bar.position.y -= up[1] * fDown; bar.position.z -= up[2] * fDown;
+				bool bPointing = false;
+				int nHot = -1;
+				for (int h = 0; h < 2; ++h)
+				{
+					const XrVr::HandState& hs = xr.Hand(h);
+					if (!hs.bActive) continue;
+					float u = 0.0f, v = 0.0f;
+					// generous to hit: the bar's width, three times its height
+					if (RayOnPanel(hs.pose, bar, fPW * kBarW, kBarH * 3.0f, u, v) && u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f)
+						nHot = (nHot < 0) ? h : nHot;
+					if (RayOnPanel(hs.pose, panel, fPW, fPH + 2.0f * (kGap + kBarH), u, v) && u >= -0.05f && u <= 1.05f && v >= 0.0f && v <= 1.0f)
+						bPointing = true;
+				}
+				for (int h = 0; h < 2; ++h)
+				{
+					const XrVr::HandState& hs = xr.Hand(h);
+					const bool bTrig = hs.bActive && (hs.fTrigger > 0.55f || (hs.nButtons & XrVr::kBtnTrigger));
+					if (s_nGrabHand < 0 && bTrig && !s_bTrigWas[h] && nHot == h)
+					{
+						// Take hold where the ray meets the panel's plane, and remember
+						// that point's place on the panel so it stays under the ray.
+						float d[3]; Rot(hs.pose.orientation, 0.0f, 0.0f, -1.0f, d);
+						float n[3]; Rot(panel.orientation, 0.0f, 0.0f, 1.0f, n);
+						const float dn = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
+						if (dn < -1.0e-4f)
+						{
+							const float w[3] = { panel.position.x - hs.pose.position.x, panel.position.y - hs.pose.position.y, panel.position.z - hs.pose.position.z };
+							const float t = (w[0] * n[0] + w[1] * n[1] + w[2] * n[2]) / dn;
+							const float p[3] = { hs.pose.position.x + d[0] * t - panel.position.x, hs.pose.position.y + d[1] * t - panel.position.y, hs.pose.position.z + d[2] * t - panel.position.z };
+							s_fGrabT = t;
+							s_fGrabLx = p[0] * rt[0] + p[1] * rt[1] + p[2] * rt[2];
+							s_fGrabLy = p[0] * up[0] + p[1] * up[1] + p[2] * up[2];
+							s_nGrabHand = h; s_nGrabWhich = nWhich;
+							Msg("panel grab: the %s panel taken by hand %d at %.2f m", nWhich == 2 ? "pause" : "menu", h, t);
+						}
+					}
+					s_bTrigWas[h] = bTrig;
+				}
+				if (s_nGrabHand >= 0)
+				{
+					const XrVr::HandState& hs = xr.Hand(s_nGrabHand);
+					if (!hs.bActive || (hs.fTrigger < 0.35f && !(hs.nButtons & XrVr::kBtnTrigger)))
+					{
+						Msg("panel grab: let go at (%.2f, %.2f, %.2f)", panel.position.x, panel.position.y, panel.position.z);
+						s_nGrabHand = -1;
+					}
+					else
+					{
+						float d[3]; Rot(hs.pose.orientation, 0.0f, 0.0f, -1.0f, d);
+						const float hit[3] = { hs.pose.position.x + d[0] * s_fGrabT, hs.pose.position.y + d[1] * s_fGrabT, hs.pose.position.z + d[2] * s_fGrabT };
+						const XrVector3f head = xr.HeadMidpoint();
+						// Upright and turned to the head: yaw only, from the held point.
+						const float yaw = atan2f(head.x - hit[0], head.z - hit[2]);
+						XrPosef np{};
+						np.orientation.x = 0.0f; np.orientation.y = sinf(yaw * 0.5f);
+						np.orientation.z = 0.0f; np.orientation.w = cosf(yaw * 0.5f);
+						float nrt[3], nup[3];
+						Rot(np.orientation, 1.0f, 0.0f, 0.0f, nrt);
+						Rot(np.orientation, 0.0f, 1.0f, 0.0f, nup);
+						float c[3] = { hit[0] - nrt[0] * s_fGrabLx - nup[0] * s_fGrabLy,
+									   hit[1] - nrt[1] * s_fGrabLx - nup[1] * s_fGrabLy,
+									   hit[2] - nrt[2] * s_fGrabLx - nup[2] * s_fGrabLy };
+						const float dv[3] = { c[0] - head.x, c[1] - head.y, c[2] - head.z };
+						const float fDist = sqrtf(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]);
+						if (fDist > 1.0e-3f && (fDist < 0.4f || fDist > 3.0f))
+						{
+							const float k = ((fDist < 0.4f) ? 0.4f : 3.0f) / fDist;
+							for (int a = 0; a < 3; ++a) c[a] = (&head.x)[a] + dv[a] * k;
+						}
+						np.position.x = c[0]; np.position.y = c[1]; np.position.z = c[2];
+						// the panel faces back along the line to the head
+						const float yaw2 = atan2f(head.x - c[0], head.z - c[2]);
+						np.orientation.y = sinf(yaw2 * 0.5f); np.orientation.w = cosf(yaw2 * 0.5f);
+						if (nWhich == 2) xr.SetPausePose(np); else xr.SetMenuPose(np);
+						panel = np;
+						// the held hand does not also point at the menu
+						g_pShared->nPointer[s_nGrabHand] = 3;	// on the grab bar: not a menu click
+					}
+				}
+				if (nHot >= 0 && s_nGrabHand < 0) g_pShared->nPointer[nHot] = 3;
+				if (bPointing || nHot >= 0 || s_nGrabHand >= 0)
+				{
+					Rot(panel.orientation, 0.0f, 1.0f, 0.0f, up);
+					XrPosef barNow = panel;
+					barNow.position.x -= up[0] * fDown; barNow.position.y -= up[1] * fDown; barNow.position.z -= up[2] * fDown;
+					xr.SubmitBar(context.get(), barNow, fPW * kBarW, kBarH, nHot >= 0 || s_nGrabHand >= 0);
+				}
+			}
+			else { s_bTrigWas[0] = s_bTrigWas[1] = false; }
 		}
 		if (!bInMenu) g_MenuSrc.bValid = false;
 		xr.EndFrame(bHaveImage, bInMenu, bPauseQuad);

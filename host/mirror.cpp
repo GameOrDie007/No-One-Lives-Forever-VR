@@ -43,6 +43,24 @@ float4 PSMain(VSOut i) : SV_TARGET
 }
 )";
 
+	// THE SCOPE ON THE DESKTOP: the scope's square picture as a round view the
+	// height of the window, black round it, faded in by gP.x (premultiplied,
+	// the overlay's blend). gP.y is the window's width over its height.
+	const char* kScopeHLSL = R"(
+cbuffer Src : register(b0) { float4 gP; };
+Texture2D    gTex : register(t0);
+SamplerState gSmp : register(s0);
+struct VSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+float4 PSMain(VSOut i) : SV_TARGET
+{
+    float2 d = (i.uv - 0.5) * float2(gP.y, 1.0);
+    float r = length(d) * 2.0;
+    float m = 1.0 - smoothstep(0.96, 1.0, r);
+    float3 c = gTex.SampleLevel(gSmp, saturate(d + 0.5), 0).rgb * m;
+    return float4(c * gP.x, gP.x);
+}
+)";
+
 	// The spectator view: the output rectangle maps onto a ROTATED rectangle of
 	// the eye - centre gC, full right edge gR, full down edge gD, all in eye
 	// texels - so one draw both follows the smoothed head and levels the
@@ -353,6 +371,20 @@ void MirrorWindow::Present(ID3D11DeviceContext* pCtx, ID3D11Texture2D* pSrc,
 		if (m_bSpec) m_bSpecFwdValid = false;	// start from the head when it comes back
 		pCtx->CopySubresourceRegion(back.get(), 0,
 			(nDstX > 0) ? nDstX : 0, (nDstY > 0) ? nDstY : 0, 0, pSrc, 0, &box);
+	}
+
+	// THE SCOPE, over the eye while it is at the eye (see SetScope): 0.2 s in and out.
+	{
+		const double tS = HostLog::NowMs();
+		float fDt = (m_tScopeLast > 0.0) ? (float)((tS - m_tScopeLast) / 1000.0) : 0.0f;
+		if (fDt > 0.1f) fDt = 0.1f;
+		m_tScopeLast = tS;
+		const float fStep = fDt / 0.2f;
+		m_fScopeFade += (m_bScopeOn && !m_Ovl) ? fStep : -fStep;
+		if (m_fScopeFade < 0.0f) m_fScopeFade = 0.0f;
+		if (m_fScopeFade > 1.0f) m_fScopeFade = 1.0f;
+		if (m_fScopeFade > 0.0f && m_Scope)
+			DrawScope(pCtx, back.get(), (nDstX > 0) ? nDstX : 0, (nDstY > 0) ? nDstY : 0, nSrcW, nSrcH, m_fScopeFade);
 	}
 
 	// THE PAUSE MENU, over the same crop of the eye (see SetPauseOverlay).
@@ -721,6 +753,47 @@ bool MirrorWindow::DrawOverlay(ID3D11DeviceContext* pCtx, ID3D11Texture2D* pBack
 // Everything both preview draws need, made on first use: the full-viewport
 // triangle, the pause overlay's blend and the spectator view's crop. A part
 // that fails is said once and its draw falls back to what it did before.
+bool MirrorWindow::DrawScope(ID3D11DeviceContext* pCtx, ID3D11Texture2D* pBack,
+							 int nDstX, int nDstY, int nDstW, int nDstH, float fFade)
+{
+	if (!m_pDevice || !pCtx || !pBack || !m_Scope || nDstW <= 0 || nDstH <= 0) return false;
+	EnsureShaders();
+	if (!m_pOvlVS || !m_pScopePS || !m_pOvlSmp || !m_pOvlBlend || !m_pOvlCB) return false;
+	com_ptr<ID3D11ShaderResourceView> srv;
+	com_ptr<ID3D11RenderTargetView> rtv;
+	if (FAILED(m_pDevice->CreateShaderResourceView(m_Scope.get(), nullptr, srv.put()))
+		|| FAILED(m_pDevice->CreateRenderTargetView(pBack, nullptr, rtv.put()))) return false;
+	D3D11_MAPPED_SUBRESOURCE ms{};
+	if (FAILED(pCtx->Map(m_pOvlCB.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) return false;
+	float* p = (float*)ms.pData;
+	p[0] = fFade; p[1] = (float)nDstW / (float)nDstH; p[2] = 0.0f; p[3] = 0.0f;
+	pCtx->Unmap(m_pOvlCB.get(), 0);
+	const D3D11_VIEWPORT vp = { (float)nDstX, (float)nDstY, (float)nDstW, (float)nDstH, 0.0f, 1.0f };
+	ID3D11RenderTargetView* pRTV = rtv.get();
+	ID3D11ShaderResourceView* pSRV = srv.get();
+	ID3D11SamplerState* pSmp = m_pOvlSmp.get();
+	ID3D11Buffer* pCB = m_pOvlCB.get();
+	const float kFactor[4] = { 0, 0, 0, 0 };
+	pCtx->OMSetRenderTargets(1, &pRTV, nullptr);
+	pCtx->OMSetBlendState(m_pOvlBlend.get(), kFactor, 0xFFFFFFFF);
+	pCtx->RSSetViewports(1, &vp);
+	pCtx->IASetInputLayout(nullptr);
+	pCtx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	pCtx->VSSetShader(m_pOvlVS.get(), nullptr, 0);
+	pCtx->PSSetShader(m_pScopePS.get(), nullptr, 0);
+	pCtx->PSSetShaderResources(0, 1, &pSRV);
+	pCtx->PSSetSamplers(0, 1, &pSmp);
+	pCtx->PSSetConstantBuffers(0, 1, &pCB);
+	pCtx->Draw(3, 0);
+	ID3D11ShaderResourceView* pNullSRV = nullptr;
+	ID3D11RenderTargetView* pNullRTV = nullptr;
+	pCtx->PSSetShaderResources(0, 1, &pNullSRV);
+	pCtx->OMSetRenderTargets(1, &pNullRTV, nullptr);
+	pCtx->OMSetBlendState(nullptr, kFactor, 0xFFFFFFFF);
+	if (!m_bScopeSaid) { m_bScopeSaid = true; Msg("mirror: the scope's picture is on the observer view"); }
+	return true;
+}
+
 bool MirrorWindow::EnsureShaders()
 {
 	if (m_bOvlTried) return m_pOvlVS != nullptr;
@@ -749,6 +822,18 @@ bool MirrorWindow::EnsureShaders()
 		Msg("mirror: the spectator view could not be built (%s) - plain preview",
 			err ? (const char*)err->GetBufferPointer() : "no compiler message");
 		m_pSpecPS = nullptr;
+	}
+
+	err = nullptr;
+	{
+		com_ptr<ID3DBlob> cps;
+		if (FAILED(D3DCompile(kScopeHLSL, strlen(kScopeHLSL), nullptr, nullptr, nullptr, "PSMain", "ps_5_0", 0, 0, cps.put(), err.put()))
+			|| FAILED(m_pDevice->CreatePixelShader(cps->GetBufferPointer(), cps->GetBufferSize(), nullptr, m_pScopePS.put())))
+		{
+			Msg("mirror: the scope view could not be built (%s) - the observer view stays on the eye",
+				err ? (const char*)err->GetBufferPointer() : "no compiler message");
+			m_pScopePS = nullptr;
+		}
 	}
 
 	D3D11_SAMPLER_DESC sd{};

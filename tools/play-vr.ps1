@@ -116,6 +116,9 @@ param([string]$Minutes = '0',[int]$LagMs = 0, [double]$FovYScale = 1.0, [int]$Pr
       # Let the host wait up to this many ms for the game's next frame before
       # repeating the last one (0 = off, the default). See vrmain.cpp.
       [double]$FreshWaitMs = 0)
+# A path joined without asking the drive: Join-Path stops on a drive letter that is gone
+# (his rule 18 Nov 2026: a Setup or launcher must never stop on a missing drive).
+function Combine-Path([string]$a, [string]$b) { try { return [System.IO.Path]::Combine($a, $b) } catch { return '' } }
 
 $ErrorActionPreference = 'Stop'
 
@@ -418,6 +421,20 @@ if ($matchRefresh -ne 0) {
     $hostArgs += @('--match-refresh', 1)
     Write-Host 'REFRESH RATE: the game runs at the headset''s own rate (Match headset refresh rate is on)' -ForegroundColor Green
 }
+# THE REFRESH-RATE ROW (VR Options > Graphics, saved as VRRefreshHz): the host
+# asks for the nearest rate on offer at the start; the game can change it live.
+# -Set VRRefreshHz=120 wins.
+$refreshHz = 0
+if (Test-Path -LiteralPath $specCfg) {
+    $rhLine = Select-String -LiteralPath $specCfg -Pattern '^"VRRefreshHz"\s+"([\d.]+)"' | Select-Object -First 1
+    if ($rhLine) { $refreshHz = [double]$rhLine.Matches[0].Groups[1].Value }
+}
+$rhSet = ($Set -split '[;,]') | Where-Object { $_ -match '^\s*VRRefreshHz\s*=\s*([\d.]+)' } | Select-Object -First 1
+if ($rhSet -and $rhSet -match '([\d.]+)\s*$') { $refreshHz = [double]$Matches[1] }
+if ($refreshHz -gt 0 -and $matchRefresh -eq 0) {
+    $hostArgs += @('--refresh-hz', [int]$refreshHz)
+    Write-Host ("REFRESH RATE: {0} Hz asked for (VR Options > Graphics)" -f [int]$refreshHz) -ForegroundColor Green
+}
 $flatReason = 0
 if ($NoHost) {
     Write-Host 'NO HOST: the OpenXR host is not started (-NoHost); something else must provide the shared block.' -ForegroundColor Yellow
@@ -459,10 +476,10 @@ if ($NoHost) {
             if (-not $svRoot) {
                 try {
                     $steam = (Get-ItemProperty -Path 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction Stop).SteamPath
-                    $svRoot = Join-Path ($steam -replace '/', '\') 'steamapps\common\SteamVR'
+                    $svRoot = Combine-Path ($steam -replace '/', '\') 'steamapps\common\SteamVR'
                 } catch { }
             }
-            $svManifest = if ($svRoot) { Join-Path $svRoot 'steamxr_win64.json' } else { $null }
+            $svManifest = if ($svRoot) { Combine-Path $svRoot 'steamxr_win64.json' } else { $null }
             if ($svManifest -and (Test-Path -LiteralPath $svManifest)) {
                 $env:XR_RUNTIME_JSON = $svManifest
                 Write-Host ("SteamVR is running: VR goes through SteamVR for this launch ({0})" -f $svManifest) -ForegroundColor Green
@@ -471,7 +488,21 @@ if ($NoHost) {
             }
         }
     }
-    $hostProc = Start-Process -FilePath $Exe -ArgumentList $hostArgs -WorkingDirectory $Root -PassThru
+    # A VR folder copied from an unpacked zip by hand can still carry the
+    # downloaded-from-the-internet mark (setup clears it on its own install).
+    try { Get-ChildItem -LiteralPath (Split-Path $Exe -Parent) -Filter *.exe -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue } catch { }
+    try {
+        $hostProc = Start-Process -FilePath $Exe -ArgumentList $hostArgs -WorkingDirectory $Root -PassThru -ErrorAction Stop
+    } catch {
+        Write-Host ''
+        Write-Host ("Windows would not start the VR host ({0})." -f $Exe) -ForegroundColor Red
+        Write-Host ("  {0}" -f $_.Exception.Message) -ForegroundColor Red
+        Write-Host '  Usually a security program or Windows itself blocked it. Allow host\nolfvr.exe in your' -ForegroundColor Yellow
+        Write-Host '  antivirus (Windows Security > Protection history), run Setup.bat again, then start the game.' -ForegroundColor Yellow
+        Write-Host '  Still stuck: run Collect logs.bat and send us the zip it puts on your desktop.' -ForegroundColor Yellow
+        Read-Host 'Press Enter to close' | Out-Null
+        exit 2
+    }
     # Until the headset answers (the eye file) or the host gives up (the flat
     # file). The host waits up to a minute for a headset to connect, with a
     # notice on the screen, so this waits as long, and the game starts in the
@@ -730,6 +761,21 @@ if ($At) {
 }
 
 if ($matchRefresh -ne 0) { $vars += 'StubMatchRefresh=1' }
+# ANTI-ALIASING (VR Options > Graphics, saved as VRAntiAlias: 1, 2, 4 or 8):
+# the renderer's multisampling. 4 when unsaved, the renderer's own default.
+# An explicit -Set StubMSAA=... wins.
+if (-not ($Set | Where-Object { $_ -match '^\s*StubMSAA\s*=' })) {
+    $msaa = 4
+    if (Test-Path -LiteralPath $specCfg) {
+        $aaLine = Select-String -LiteralPath $specCfg -Pattern '^"VRAntiAlias"\s+"([\d.]+)"' | Select-Object -First 1
+        if ($aaLine) { $msaa = [int][double]$aaLine.Matches[0].Groups[1].Value }
+    }
+    if (@(1, 2, 4, 8) -notcontains $msaa) { $msaa = 4 }
+    if ($msaa -ne 4) {
+        $vars += "StubMSAA=$msaa"
+        Write-Host ("ANTI-ALIASING: {0}x (VR Options > Graphics)" -f $msaa) -ForegroundColor Green
+    }
+}
 $vars += $extraVars
 foreach ($v in $extraVars) { Write-Host "EXTRA: $v" -ForegroundColor Magenta }
 

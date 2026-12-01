@@ -30,6 +30,8 @@ static bool LoadInfoAny(const char* pszName, DtxInfo* pOut)
 #include "world.h"
 #include "butes.h"
 #include "render2d.h"
+#include "eyeshare.h"		// the scope picture for the observer view
+#include "vrblock.h"
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -241,6 +243,12 @@ namespace
 	// 23 September). Water has culled this way since 14 September, which is
 	// what says our winding matches retail's. Default 2 (world models only):
 	// mode 1 took the M01S02 rooftop, whose main-world polygons wind the other way.
+	// +StubTableCull 0 turns it off. ON THE TABLE every level face culls its
+	// back: looking down on the map, a room's ceiling faces away (down, into the
+	// room), so it drops out and the rooms show from above like a dollhouse. Drawn
+	// two-sided, the ceilings and roofs covered the match (headset, test59).
+	int                      g_nTableCull = 0;	// 0 off (the cut takes the roofs), 1 cull back, 2 cull front
+	int                      g_nTableCullCycle = 0;	// desk: +StubTableCullCycle N steps 0,1,2 every N presents
 	int                      g_bWorldCull = 2;	// 2 by default: world MODELS only; desk-checked on 5 levels
 	ID3D11BlendState*        g_pBlendOpaque = nullptr;
 	// ALPHA TO COVERAGE FOR CUT-OUTS. A leaf or a canopy edge is alpha
@@ -518,6 +526,7 @@ namespace
 	VRScopeFrame g_Scope = {};
 	int g_bHaveScope = 0;
 	long g_nScopePasses = 0;
+	int  g_nScopeObserverFrames = 0;	// frames left to publish the scope to the observer view
 	// ---- MIRRORS ----------------------------------------------------------
 	//
 	// A level marks a mirror with the brush effect "mirror overlay" (see
@@ -583,9 +592,13 @@ namespace
 	float g_fMirrorCentreDbg[3] = { 0, 0, 0 };	// the chosen face's live centre, for +StubMirrorDebug
 	// Write cbuffer MIR: the clip plane, the viewport (x, y, 1/w, 1/h), the
 	// overlay strength and whether a reflection exists.
+	float g_fMirLastVp[4] = { 0, 0, 1, 1 };
+	float g_fMirLastOverlay = 0.0f, g_fMirLastHave = 0.0f;
 	void WriteMirCB(const float* pClip, const float* pVp, float fOverlay, float fHave)
 	{
 		if (!g_pCBMir || !g_pCtx) return;
+		if (pVp) memcpy(g_fMirLastVp, pVp, sizeof g_fMirLastVp);
+		g_fMirLastOverlay = fOverlay; g_fMirLastHave = fHave;
 		float m[12] = { 0, 0, 0, 1,  0, 0, 1, 1,  fOverlay, fHave, (float)g_nMirrorDebug, 0 };
 		if (pClip) memcpy(m, pClip, 16);
 		if (pVp)   memcpy(m + 4, pVp, 16);
@@ -1158,6 +1171,10 @@ static void SetAlphaCut(float f)
 	long  g_nGlassDepthDraws = 0;
 	int   g_bSkyParallax = 1;	// +StubSkyParallax 0: the sky camera stays at the view box centre
 	int   g_bWorldExt = 0; float g_fWorldExtMin[3], g_fWorldExtMax[3];	// the level's merged BSP extents
+	// THE PLAY BOX for the match on a table: the same polygons with the outer 2%
+	// of them trimmed off each side, so one far shell or a stray brush does not
+	// shrink the map on the table.
+	int   g_bPlayBox = 0; float g_fPlayMin[3], g_fPlayMax[3];
 	int  g_bSkyCamCentre = 0;	// +StubSkyCamCentre 1: the sky camera at the sky box's centre, not the level's sky pointer
 	int  g_bVolumeVisible = 0;	// 0 by default; 2 keyframed volumes only; 1 all. See the rule.
 	// SKY BATCHES STAY OUT OF THE SEE-THROUGH PASS (default 0 since 24 Sep).
@@ -1485,6 +1502,47 @@ static void SetAlphaCut(float f)
 	// engine state but keeps the world, by this port's own choice. The client
 	// says which is which, per frame, through R3D_PublishInterfaceOnly.
 	int  g_bInterfaceOnly = 0;
+	// THE HOLODECK IS SHOWING (the Game Or Die Features layer's room). The
+	// eyes are cleared to transparent and ONLY the player's hands and the view
+	// weapon are drawn, solid: the layer draws its room behind them. No world,
+	// sky, glass, sprites, effects or other models. The client says so per
+	// frame through R3D_PublishHolodeck.
+	int  g_bHolodeck = 0;
+	// THE MATCH ON A TABLE (house feature 48, multiplayer, when the player is
+	// dead). The client sends a world-to-world matrix X (row-vector form) that
+	// shrinks the level onto a table in front of the eyes: every world draw
+	// uses X . VP, the sky keeps the life-size view (it is all round), the
+	// player's own hands, gun and body are not drawn, nothing is culled for
+	// being behind the eye, mirrors rest, and a pin stands over each player.
+	// R3D_PublishTable, every frame from the client.
+	int   g_bTable = 0;
+	float g_fTableX[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+	const int kTablePinMax = 32;
+	float g_fTablePins[kTablePinMax * 7];	// x y z (the pin's foot), r g b, height (world units)
+	int   g_nTablePins = 0;
+	// A hand's width in front of the eyes, in world units: leaning into the
+	// model cuts away what is that close instead of showing a wall between
+	// the eyes (at a hundredth of life size they are metres apart in the map).
+	float g_fTableNear = 0.0f;
+	// THE ROOFS COME OFF. Seen from above, a level is its roofs and the lids
+	// over its rooms: the play under them is hidden (headset, test59: "the top
+	// of the levels were blocking the view"). Which way a level's polygons
+	// wind is not reliable enough to cull them away (M01S02's rooftop), so the
+	// table cuts the map at a height instead, like a doll's house: every world
+	// polygon above the client's cut (world units, a little over the highest
+	// place a player has been) is clipped in the vertex shader's clip
+	// distance, the mirror's plane slot, which no mirror uses on the table.
+	// The sky before it and the pins after it are not cut. +StubTableCut 0
+	// turns it off. R3D_PublishTableCut.
+	int   g_bTableCut = 0;
+	int   g_bTableCutAllow = 1;
+	bool  g_bTableCutLive = false;		// the cut is in the constant buffer now
+	float g_fTableCutY = 0.0f;
+	// Marks on the table: kill lines and where players fell. 10 floats each:
+	// x0 y0 z0, x1 y1 z1, r g b, width (world units). R3D_PublishTableMarks.
+	const int kTableSegMax = 64;
+	float g_fTableSegs[kTableSegMax * 10];
+	int   g_nTableSegs = 0;
 	int  g_bMipOffsetUV = 1;	// +StubMipOffsetUV 0: world UVs by the header size, as before
 	// THE SKY BOXES ARE LEFT AS THEY WERE until seen against retail: 30+ levels
 	// carry offset sky faces (TRAIN1, TERR1_DAY, BLUESKY, FLIGHT1, SNOW_HAZY),
@@ -7487,6 +7545,35 @@ static void R3D_BuildWorldInner(uint32_t pWorld)
 		}
 		g_bWorldExt = 1;
 	}
+	g_bPlayBox = 0;
+	if (g_bWorldExt)
+	{
+		std::vector<float> ax[3];
+		for (size_t b = 0; b < g_Batches.size(); ++b)
+		{
+			if (g_Batches[b].bSky || g_Batches[b].pSub || !g_Batches[b].nCount) continue;
+			const UINT e = g_Batches[b].nStart + g_Batches[b].nCount;
+			for (UINT i = g_Batches[b].nStart; i < e && i < verts.size(); ++i)
+			{
+				ax[0].push_back(verts[i].x); ax[1].push_back(verts[i].y); ax[2].push_back(verts[i].z);
+			}
+		}
+		const size_t n = ax[0].size();
+		if (n >= 100)
+		{
+			const size_t lo = n / 50, hi = n - 1 - n / 50;
+			for (int k = 0; k < 3; ++k)
+			{
+				std::nth_element(ax[k].begin(), ax[k].begin() + lo, ax[k].end());
+				g_fPlayMin[k] = ax[k][lo];
+				std::nth_element(ax[k].begin(), ax[k].begin() + hi, ax[k].end());
+				g_fPlayMax[k] = ax[k][hi];
+			}
+			g_bPlayBox = 1;
+			Log("  R3D PLAY BOX (the table): %.0f %.0f %.0f .. %.0f %.0f %.0f from %u vertices",
+				g_fPlayMin[0], g_fPlayMin[1], g_fPlayMin[2], g_fPlayMax[0], g_fPlayMax[1], g_fPlayMax[2], (unsigned)n);
+		}
+	}
 	if (g_bWorldExt && g_pWorldFile)
 		Log("  R3D SKY PARALLAX: world %.0f %.0f %.0f .. %.0f %.0f %.0f, view box half-size %.1f %.1f %.1f%s",
 			g_fWorldExtMin[0], g_fWorldExtMin[1], g_fWorldExtMin[2], g_fWorldExtMax[0], g_fWorldExtMax[1], g_fWorldExtMax[2],
@@ -8706,6 +8793,340 @@ static void DrawLightAdd()
 			g_fLightAdd[0], g_fLightAdd[1], g_fLightAdd[2]);
 }
 
+// THE HOLODECK: everything drawn this pass made solid. Model skins carry
+// alpha for other jobs (a chrome mask, a cut-out), and the layer composites
+// the eyes by their alpha, so a gun with a reflective skin would show the room
+// through it. A full-screen triangle on the far plane, depth-tested NOT EQUAL,
+// writes alpha 1 (and nothing else) wherever this pass wrote any depth: the
+// hands and the gun, per sample, so their edges keep their antialiasing.
+static ID3D11BlendState* g_pBlendAlphaOnly = nullptr;
+static ID3D11DepthStencilState* g_pDSSDrawn = nullptr;
+static void DrawHolodeckSolid()
+{
+	if (!g_pDev || !g_pCtx || !g_pCB) return;
+	if (!PrimResources()) return;
+	if (!g_pBlendAlphaOnly)
+	{
+		D3D11_BLEND_DESC bd{};
+		bd.RenderTarget[0].BlendEnable = FALSE;
+		bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALPHA;
+		if (FAILED(g_pDev->CreateBlendState(&bd, &g_pBlendAlphaOnly))) return;
+	}
+	if (!g_pDSSDrawn)
+	{
+		D3D11_DEPTH_STENCIL_DESC dd{};
+		dd.DepthEnable = TRUE;
+		dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+		dd.DepthFunc = D3D11_COMPARISON_NOT_EQUAL;
+		if (FAILED(g_pDev->CreateDepthStencilState(&dd, &g_pDSSDrawn))) return;
+	}
+	if (!g_pAddVB)
+	{
+		D3D11_BUFFER_DESC bd{};
+		bd.ByteWidth = 3 * sizeof(PVtx);
+		bd.Usage = D3D11_USAGE_DYNAMIC;
+		bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+		bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+		if (FAILED(g_pDev->CreateBuffer(&bd, nullptr, &g_pAddVB)) || !g_pAddVB) return;
+	}
+	D3D11_MAPPED_SUBRESOURCE mm{};
+	if (FAILED(g_pCtx->Map(g_pAddVB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mm))) return;
+	{
+		// On the far plane: the value the depth was cleared to, so a pixel
+		// nothing was drawn on fails NOT EQUAL and stays transparent.
+		const float fFar = g_bRevZ ? 0.0f : 1.0f;
+		PVtx* v = (PVtx*)mm.pData;
+		const float px[3] = { -1.0f, 3.0f, -1.0f }, py[3] = { -1.0f, -1.0f, 3.0f };
+		for (int i = 0; i < 3; ++i)
+		{
+			v[i].x = px[i]; v[i].y = py[i]; v[i].z = fFar;
+			v[i].r = 0.0f; v[i].g = 0.0f; v[i].b = 0.0f; v[i].a = 1.0f;
+			v[i].u = 0.0f; v[i].v = 0.0f;
+		}
+	}
+	g_pCtx->Unmap(g_pAddVB, 0);
+	D3D11_MAPPED_SUBRESOURCE sm{};
+	if (SUCCEEDED(TimedMap(g_pCB, D3D11_MAP_WRITE_DISCARD, &sm, 0)))
+	{
+		float id[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+		memcpy(sm.pData, id, sizeof id);
+		const float lmp[4] = { g_fLMScale, 0.0f, 0.0f, 1.0f };
+		memcpy((char*)sm.pData + sizeof id, lmp, sizeof lmp);
+		g_pCtx->Unmap(g_pCB, 0);
+	}
+	D3D11_MAPPED_SUBRESOURCE cm{};
+	if (SUCCEEDED(g_pCtx->Map(g_pPrimCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &cm)))
+	{
+		const float pf[4] = { 1.0f, 1.0f, 0.0f, 0.0f };	// no texture, diffuse alpha, not multiply
+		memcpy(cm.pData, pf, sizeof pf); g_pCtx->Unmap(g_pPrimCB, 0);
+	}
+	const float kF[4] = { 0, 0, 0, 0 };
+	const UINT nStride = sizeof(PVtx), nOff = 0;
+	g_pCtx->IASetInputLayout(g_pPrimIL);
+	g_pCtx->IASetVertexBuffers(0, 1, &g_pAddVB, &nStride, &nOff);
+	g_pCtx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	g_pCtx->VSSetShader(g_pPrimVS, nullptr, 0);
+	g_pCtx->PSSetShader(g_pPrimPS, nullptr, 0);
+	g_pCtx->VSSetConstantBuffers(0, 1, &g_pCB);
+	g_pCtx->PSSetConstantBuffers(3, 1, &g_pPrimCB);
+	g_pCtx->OMSetBlendState(g_pBlendAlphaOnly, kF, 0xFFFFFFFF);
+	g_pCtx->OMSetDepthStencilState(g_pDSSDrawn, 0);
+	g_pCtx->Draw(3, 0);
+	// The world's pipeline back.
+	g_pCtx->OMSetBlendState(g_pBlendOpaque, kF, 0xFFFFFFFF);
+	g_bA2CBound = false;
+	g_pCtx->OMSetDepthStencilState((g_bRevZ && g_pDSSRev) ? g_pDSSRev : g_pDSS, 0);
+	g_pCtx->IASetInputLayout(g_pIL);
+	g_pCtx->VSSetShader(g_pVS, nullptr, 0);
+	g_pCtx->PSSetShader(g_pPS, nullptr, 0);
+	const UINT nStrW = sizeof(Vtx), nOffW = 0;
+	g_pCtx->IASetVertexBuffers(0, 1, &g_pVB, &nStrW, &nOffW);
+	static int s_nSaid = 0;
+	if (s_nSaid++ < 2) Log("  R3D HOLODECK: the hands and the gun made solid over the room");
+}
+
+// THE TABLE'S PINS: a thin cross-shaped post and a diamond head over each
+// player, in the world (the table's matrix shrinks them with it). Drawn twice:
+// faint with no depth test, so nobody hides under a roof, then solid.
+static ID3D11Buffer* g_pPinVB = nullptr;
+static void DrawTablePins()
+{
+	if ((!g_nTablePins && !g_nTableSegs) || !g_pDev || !g_pCtx || !g_pCB) return;
+	if (!PrimResources() || !g_pBlendAlpha || !g_pDSSNoDepth) return;
+	const int kPerPin = 36;			// two crossed quads (12) and a diamond (24)
+	const int kPerSeg = 12;			// two crossed quads along the segment
+	const UINT nMax = (UINT)((kTablePinMax * kPerPin + kTableSegMax * kPerSeg) * 2);
+	if (!g_pPinVB)
+	{
+		D3D11_BUFFER_DESC bd{};
+		bd.ByteWidth = nMax * sizeof(PVtx);
+		bd.Usage = D3D11_USAGE_DYNAMIC;
+		bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+		bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+		if (FAILED(g_pDev->CreateBuffer(&bd, nullptr, &g_pPinVB)) || !g_pPinVB) return;
+	}
+	D3D11_MAPPED_SUBRESOURCE mm{};
+	if (FAILED(g_pCtx->Map(g_pPinVB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mm))) return;
+	PVtx* v = (PVtx*)mm.pData;
+	UINT nv = 0;
+	for (int pass = 0; pass < 2; ++pass)
+	{
+		for (int i = 0; i < g_nTablePins; ++i)
+		{
+			const float* p = &g_fTablePins[i * 7];
+			const float h = p[6] > 1.0f ? p[6] : 1.0f;
+			const float w = h * 0.05f, d = h * 0.14f;
+			const float a = pass ? 1.0f : 0.3f;
+			auto Put = [&](float x, float y, float z, float k)
+			{
+				PVtx& o = v[nv++];
+				o.x = x; o.y = y; o.z = z;
+				o.r = p[3] * k; o.g = p[4] * k; o.b = p[5] * k; o.a = a; o.u = 0.0f; o.v = 0.0f;
+			};
+			auto Quad = [&](float ax, float az, float bx, float bz)
+			{
+				const float y0 = p[1], y1 = p[1] + h - d;
+				Put(p[0] + ax, y0, p[2] + az, 0.8f); Put(p[0] + bx, y0, p[2] + bz, 0.8f); Put(p[0] + bx, y1, p[2] + bz, 0.8f);
+				Put(p[0] + ax, y0, p[2] + az, 0.8f); Put(p[0] + bx, y1, p[2] + bz, 0.8f); Put(p[0] + ax, y1, p[2] + az, 0.8f);
+			};
+			Quad(-w, 0.0f, w, 0.0f);
+			Quad(0.0f, -w, 0.0f, w);
+			// The head: a diamond, lit a little from above.
+			const float cy = p[1] + h - d * 0.5f;
+			const float ring[4][2] = { { d, 0 }, { 0, d }, { -d, 0 }, { 0, -d } };
+			for (int k = 0; k < 4; ++k)
+			{
+				const float* r0 = ring[k];
+				const float* r1 = ring[(k + 1) & 3];
+				Put(p[0], cy + d, p[2], 1.0f); Put(p[0] + r0[0] * 0.6f, cy, p[2] + r0[1] * 0.6f, 1.0f); Put(p[0] + r1[0] * 0.6f, cy, p[2] + r1[1] * 0.6f, 1.0f);
+				Put(p[0], cy - d, p[2], 0.7f); Put(p[0] + r1[0] * 0.6f, cy, p[2] + r1[1] * 0.6f, 0.7f); Put(p[0] + r0[0] * 0.6f, cy, p[2] + r0[1] * 0.6f, 0.7f);
+			}
+		}
+		// The marks: two quads crossed along each segment, one flat and one
+		// upright, so a line reads from any side.
+		for (int i = 0; i < g_nTableSegs; ++i)
+		{
+			const float* g = &g_fTableSegs[i * 10];
+			const float a = pass ? 1.0f : 0.3f;
+			const float w = g[9] * 0.5f;
+			float dx = g[3] - g[0], dz = g[5] - g[2];
+			float l = sqrtf(dx * dx + dz * dz);
+			float sx = 0.0f, sz = w;
+			if (l > 0.001f) { sx = -dz / l * w; sz = dx / l * w; }
+			auto Put = [&](float x, float y, float z)
+			{
+				PVtx& o = v[nv++];
+				o.x = x; o.y = y; o.z = z;
+				o.r = g[6]; o.g = g[7]; o.b = g[8]; o.a = a; o.u = 0.0f; o.v = 0.0f;
+			};
+			auto Quad = [&](float ox, float oy, float oz)
+			{
+				Put(g[0] - ox, g[1] - oy, g[2] - oz); Put(g[3] - ox, g[4] - oy, g[5] - oz); Put(g[3] + ox, g[4] + oy, g[5] + oz);
+				Put(g[0] - ox, g[1] - oy, g[2] - oz); Put(g[3] + ox, g[4] + oy, g[5] + oz); Put(g[0] + ox, g[1] + oy, g[2] + oz);
+			};
+			Quad(sx, 0.0f, sz);
+			Quad(0.0f, w, 0.0f);
+		}
+	}
+	g_pCtx->Unmap(g_pPinVB, 0);
+	const UINT nHalf = nv / 2;
+	D3D11_MAPPED_SUBRESOURCE sm{};
+	if (SUCCEEDED(TimedMap(g_pCB, D3D11_MAP_WRITE_DISCARD, &sm, 0)))
+	{
+		memcpy(sm.pData, g_fLastMVP, sizeof(float) * 16);
+		const float lmp[4] = { g_fLMScale, 0.0f, 0.0f, 1.0f };
+		memcpy((char*)sm.pData + sizeof(float) * 16, lmp, sizeof lmp);
+		g_pCtx->Unmap(g_pCB, 0);
+	}
+	D3D11_MAPPED_SUBRESOURCE cm{};
+	if (SUCCEEDED(g_pCtx->Map(g_pPrimCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &cm)))
+	{
+		const float pf[4] = { 1.0f, 1.0f, 0.0f, 0.0f };	// no texture, diffuse alpha, not multiply
+		memcpy(cm.pData, pf, sizeof pf); g_pCtx->Unmap(g_pPrimCB, 0);
+	}
+	const float kF[4] = { 0, 0, 0, 0 };
+	const UINT nStride = sizeof(PVtx), nOff = 0;
+	g_pCtx->IASetInputLayout(g_pPrimIL);
+	g_pCtx->IASetVertexBuffers(0, 1, &g_pPinVB, &nStride, &nOff);
+	g_pCtx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	g_pCtx->VSSetShader(g_pPrimVS, nullptr, 0);
+	g_pCtx->PSSetShader(g_pPrimPS, nullptr, 0);
+	g_pCtx->VSSetConstantBuffers(0, 1, &g_pCB);
+	g_pCtx->PSSetConstantBuffers(3, 1, &g_pPrimCB);
+	g_pCtx->RSSetState(g_pRS);
+	g_pCtx->OMSetBlendState(g_pBlendAlpha, kF, 0xFFFFFFFF);
+	g_pCtx->OMSetDepthStencilState(g_pDSSNoDepth, 0);
+	g_pCtx->Draw(nHalf, 0);
+	g_pCtx->OMSetDepthStencilState((g_bRevZ && g_pDSSRev) ? g_pDSSRev : g_pDSS, 0);
+	g_pCtx->Draw(nv - nHalf, nHalf);
+	// The world's pipeline back, and its matrix.
+	g_pCtx->OMSetBlendState(g_pBlendOpaque, kF, 0xFFFFFFFF);
+	g_bA2CBound = false;
+	g_pCtx->IASetInputLayout(g_pIL);
+	g_pCtx->VSSetShader(g_pVS, nullptr, 0);
+	g_pCtx->PSSetShader(g_pPS, nullptr, 0);
+	const UINT nStrW = sizeof(Vtx), nOffW = 0;
+	g_pCtx->IASetVertexBuffers(0, 1, &g_pVB, &nStrW, &nOffW);
+	static int s_nSaid = 0;
+	if (s_nSaid++ < 2) Log("  R3D TABLE: %d pins, %d marks drawn", g_nTablePins, g_nTableSegs);
+}
+
+// THE TABLE'S HAZE. The level's sky box is all round the table at life size,
+// and its lower half is ground: a skybox's side faces are mountains over a
+// plain and its bottom is fields (The Pad: Terr1_Day sides, Flight3_DN under).
+// With that ground at eye level and the table a model below the eyes, the
+// match read as sunk under the level (headset, test55; the desk pictures of
+// 22 November show the fields filling everything under the table). So below
+// the horizon the sky fades into the sky's own colour - the mean of its top
+// face - and the table floats in the level's sky. Drawn after the sky, before
+// the world, without depth, at life size round the eyes.
+static ID3D11Buffer* g_pHazeVB = nullptr;
+static void DrawTableHaze(const float* pMvpLife)
+{
+	if (!g_pDev || !g_pCtx || !g_pCB || !pMvpLife || !g_bHaveCam) return;
+	if (!PrimResources() || !g_pBlendAlpha || !g_pDSSNoDepth) return;
+	// The colour, once per level: the sky's top face, else its fog, else a day haze.
+	static long s_nColourLoad = -1;
+	static float s_rgb[3] = { 0.55f, 0.62f, 0.72f };
+	if (s_nColourLoad != g_nWorldLoads)
+	{
+		s_nColourLoad = g_nWorldLoads;
+		const char* pszFrom = "a day haze (no top face found)";
+		s_rgb[0] = 0.55f; s_rgb[1] = 0.62f; s_rgb[2] = 0.72f;
+		if (g_bFog) { s_rgb[0] = g_fFogRGB[0]; s_rgb[1] = g_fFogRGB[1]; s_rgb[2] = g_fFogRGB[2]; pszFrom = "the level's fog"; }
+		for (size_t b = 0; b < g_Batches.size(); ++b)
+		{
+			if (!g_Batches[b].bSky || !g_Batches[b].szFile[0]) continue;
+			char szU[80]; size_t u = 0;
+			for (; u < sizeof szU - 1 && g_Batches[b].szFile[u]; ++u) szU[u] = (char)toupper((unsigned char)g_Batches[b].szFile[u]);
+			szU[u] = 0;
+			if (!strstr(szU, "_UP.DTX")) continue;
+			DtxInfo di{};
+			if (Dtx_Get(g_pDev, g_Batches[b].szFile, &di) && (di.mr + di.mg + di.mb) > 0.0f)
+			{
+				s_rgb[0] = di.mr / 255.0f; s_rgb[1] = di.mg / 255.0f; s_rgb[2] = di.mb / 255.0f;
+				pszFrom = g_Batches[b].szFile;
+			}
+			break;
+		}
+		Log("  R3D TABLE HAZE: below the horizon the sky fades to (%.2f %.2f %.2f), from %s",
+			s_rgb[0], s_rgb[1], s_rgb[2], pszFrom);
+	}
+	const int kSeg = 48;
+	const float kR = 400.0f;
+	// elevations in degrees, and the haze's strength at each
+	static const float kEl[] = { 12.0f, 4.0f, -2.0f, -8.0f, -90.0f };
+	static const float kA[]  = { 0.0f, 0.45f, 0.85f, 1.0f, 1.0f };
+	const int nRings = (int)(sizeof kEl / sizeof kEl[0]);
+	const UINT nMax = (UINT)(kSeg * (nRings - 1) * 6);
+	if (!g_pHazeVB)
+	{
+		D3D11_BUFFER_DESC bd{};
+		bd.ByteWidth = nMax * sizeof(PVtx);
+		bd.Usage = D3D11_USAGE_DYNAMIC;
+		bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+		bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+		if (FAILED(g_pDev->CreateBuffer(&bd, nullptr, &g_pHazeVB)) || !g_pHazeVB) return;
+	}
+	D3D11_MAPPED_SUBRESOURCE mm{};
+	if (FAILED(g_pCtx->Map(g_pHazeVB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mm))) return;
+	PVtx* v = (PVtx*)mm.pData;
+	UINT nv = 0;
+	const float D = 3.14159265f / 180.0f;
+	auto Put = [&](int ring, int seg)
+	{
+		const float az = (float)seg * (2.0f * 3.14159265f / (float)kSeg);
+		const float el = kEl[ring] * D;
+		PVtx& o = v[nv++];
+		o.x = g_fLastPos[0] + kR * cosf(el) * cosf(az);
+		o.y = g_fLastPos[1] + kR * sinf(el);
+		o.z = g_fLastPos[2] + kR * cosf(el) * sinf(az);
+		o.r = s_rgb[0]; o.g = s_rgb[1]; o.b = s_rgb[2]; o.a = kA[ring]; o.u = 0.0f; o.v = 0.0f;
+	};
+	for (int r = 0; r + 1 < nRings; ++r)
+		for (int s = 0; s < kSeg; ++s)
+		{
+			Put(r, s); Put(r + 1, s); Put(r + 1, s + 1);
+			Put(r, s); Put(r + 1, s + 1); Put(r, s + 1);
+		}
+	g_pCtx->Unmap(g_pHazeVB, 0);
+	D3D11_MAPPED_SUBRESOURCE sm{};
+	if (SUCCEEDED(TimedMap(g_pCB, D3D11_MAP_WRITE_DISCARD, &sm, 0)))
+	{
+		memcpy(sm.pData, pMvpLife, sizeof(float) * 16);
+		const float lmp[4] = { g_fLMScale, 0.0f, 0.0f, 1.0f };
+		memcpy((char*)sm.pData + sizeof(float) * 16, lmp, sizeof lmp);
+		g_pCtx->Unmap(g_pCB, 0);
+	}
+	D3D11_MAPPED_SUBRESOURCE cm{};
+	if (SUCCEEDED(g_pCtx->Map(g_pPrimCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &cm)))
+	{
+		const float pf[4] = { 1.0f, 1.0f, 0.0f, 0.0f };	// no texture, diffuse alpha, not multiply
+		memcpy(cm.pData, pf, sizeof pf); g_pCtx->Unmap(g_pPrimCB, 0);
+	}
+	const float kF[4] = { 0, 0, 0, 0 };
+	const UINT nStride = sizeof(PVtx), nOff = 0;
+	g_pCtx->IASetInputLayout(g_pPrimIL);
+	g_pCtx->IASetVertexBuffers(0, 1, &g_pHazeVB, &nStride, &nOff);
+	g_pCtx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	g_pCtx->VSSetShader(g_pPrimVS, nullptr, 0);
+	g_pCtx->PSSetShader(g_pPrimPS, nullptr, 0);
+	g_pCtx->VSSetConstantBuffers(0, 1, &g_pCB);
+	g_pCtx->PSSetConstantBuffers(3, 1, &g_pPrimCB);
+	g_pCtx->RSSetState(g_pRS);		// no culling: the bowl is seen from inside
+	g_pCtx->OMSetBlendState(g_pBlendAlpha, kF, 0xFFFFFFFF);
+	g_pCtx->OMSetDepthStencilState(g_pDSSNoDepth, 0);
+	g_pCtx->Draw(nv, 0);
+	// The world's pipeline back (the caller puts its matrix and depth back).
+	g_pCtx->OMSetBlendState(g_pBlendOpaque, kF, 0xFFFFFFFF);
+	g_bA2CBound = false;
+	g_pCtx->IASetInputLayout(g_pIL);
+	g_pCtx->VSSetShader(g_pVS, nullptr, 0);
+	g_pCtx->PSSetShader(g_pPS, nullptr, 0);
+	const UINT nStrW = sizeof(Vtx), nOffW = 0;
+	g_pCtx->IASetVertexBuffers(0, 1, &g_pVB, &nStrW, &nOffW);
+}
+
 // The menu sheet backdrop: see the call site in R3D_DrawWorld. Its own
 // small vertex buffer, six vertices per sheet, rewritten every pass.
 static ID3D11Buffer* g_pSheetVB = nullptr;
@@ -8717,6 +9138,9 @@ static ID3D11ShaderResourceView* g_pSkyChecker = nullptr;
 static void ReleaseLateBuffers()
 {
 	if (g_pAddVB)      { g_pAddVB->Release();      g_pAddVB      = nullptr; }
+	if (g_pPinVB)      { g_pPinVB->Release();      g_pPinVB      = nullptr; }
+	if (g_pBlendAlphaOnly) { g_pBlendAlphaOnly->Release(); g_pBlendAlphaOnly = nullptr; }
+	if (g_pDSSDrawn)   { g_pDSSDrawn->Release();   g_pDSSDrawn   = nullptr; }
 	if (g_pSheetVB)    { g_pSheetVB->Release();    g_pSheetVB    = nullptr; }
 	if (g_pSkyChecker) { g_pSkyChecker->Release(); g_pSkyChecker = nullptr; }
 }
@@ -8908,7 +9332,7 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 	R3D_PHASE("starting a world pass");
 	// The world, its sky and its glass stay out of a full-card folder; the
 	// card's own models and sprites are what the pass is for.
-	const bool bNoWorld = (bInterface && g_bInterfaceOnly);
+	const bool bNoWorld = (bInterface && g_bInterfaceOnly) || g_bHolodeck;
 	{
 		// ONE CLOCK PER FRAME, NOT PER PASS - and this is a VR bug that no
 		// desktop capture could ever show.
@@ -9013,6 +9437,7 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 				memcpy(s_fWTan[ie], pTan4, sizeof s_fWTan[ie]);
 				s_bWTan[ie] = 1;
 			}
+			R2D_UpdateHudFollow(ie, pTan4);
 		}
 	}
 	else if (g_bInterfaceOnly)
@@ -9181,8 +9606,10 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 	}
 	else
 	{
-		const float fNearUse = (g_fNearOverride > 0.0f) ? g_fNearOverride
-							 : (fNear > 0.0f ? fNear : 1.0f);
+		float fNearUse = (g_fNearOverride > 0.0f) ? g_fNearOverride
+					   : (fNear > 0.0f ? fNear : 1.0f);
+		if (g_bTable && !g_bScopePass && !g_bMirrorPass && !bInterface && g_fTableNear > fNearUse)
+			fNearUse = g_fTableNear;
 		const float fFarUse = (g_fFarOverride > 0.0f) ? g_fFarOverride
 							: (fFar > fNear ? fFar : 100000.0f);
 		// THE MENU ZOOM, applied to the tangents rather than after the fact.
@@ -9274,6 +9701,22 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 				}
 			memcpy(mvp, rm, sizeof mvp);
 		}
+	}
+	// THE MATCH ON A TABLE: the life-size view kept for the sky, then the
+	// table's matrix first, like the mirror's: v . (X . VP).
+	float mvpLife[16];
+	memcpy(mvpLife, mvp, sizeof mvpLife);
+	if (g_bTable && !g_bScopePass && !g_bMirrorPass && !bInterface)
+	{
+		float tm[16];
+		for (int r2 = 0; r2 < 4; ++r2)
+			for (int c2 = 0; c2 < 4; ++c2)
+			{
+				float s2 = 0.0f;
+				for (int k2 = 0; k2 < 4; ++k2) s2 += g_fTableX[r2 * 4 + k2] * mvp[k2 * 4 + c2];
+				tm[r2 * 4 + c2] = s2;
+			}
+		memcpy(mvp, tm, sizeof mvp);
 	}
 
 	// A draw that executes and shows nothing has two possible causes - the
@@ -9463,6 +9906,9 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 		// +StubMsaaClear 1 makes it magenta instead: the diagnostic that
 		// answered this, kept because it will answer the next one too.
 		const float* pClr = (g_bMsaaClear == 1) ? kMagenta : kClear;
+		// THE HOLODECK: transparent, so the room shows where nothing is drawn.
+		const float kRoom[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		if (g_bHolodeck && !g_bScopePass && !g_bMirrorPass) pClr = kRoom;
 		// FILE SCOPE, so the teardown can release it. A QueryInterface takes
 		// a reference, and this one was never given back: it holds the
 		// context, the context holds the device, and a device that is not
@@ -9491,6 +9937,21 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 			s_pCtx1->ClearView(g_pMsaaRTV, pClr, &rc, 1);
 		}
 		g_bMsaaFresh = 0;
+	}
+	else if (g_bHolodeck && pColour == g_pRTV && g_pRTV)
+	{
+		// No multisampling: the world normally covers the back buffer, and in
+		// the Holodeck nothing does, so this pass's own viewport is cleared to
+		// transparent here (the whole target where ClearView is missing).
+		extern ID3D11DeviceContext1* g_pCtx1;
+		const float kRoom[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		if (g_pCtx1)
+		{
+			D3D11_RECT rc = { nLeft, nTop, nRight, nBottom };
+			g_pCtx1->ClearView(g_pRTV, kRoom, &rc, 1);
+		}
+		else
+			g_pCtx->ClearRenderTargetView(g_pRTV, kRoom);
 	}
 	g_pCtx->OMSetRenderTargets(1, &pColour, (g_bScopePass && g_pScopeDSV) ? g_pScopeDSV
 											: (g_bMirrorPass && g_pMirrorDSV) ? g_pMirrorDSV : g_pDSV);
@@ -9860,7 +10321,7 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 		if (g_bHaveSky && g_bSkyBox && g_pDSSNoDepth && g_bHaveCam && !bNoWorld && !bInFoggedContainer)
 		{
 			float skymvp[16];
-			memcpy(skymvp, mvp, sizeof skymvp);
+			memcpy(skymvp, mvpLife, sizeof skymvp);	// life size even on the table: the sky is all round
 			// The sky is viewed from the SkyPointer when the level has one,
 			// else from the box's centre.
 			const float* pSkyEye0 = (g_pWorldFile && g_pWorldFile->bSkyCam && !g_bSkyCamCentre)
@@ -9897,9 +10358,9 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 					g_fFogRGB[0], g_fFogRGB[1], g_fFogRGB[2], mvp[15]);
 			}
 			for (int c = 0; c < 4; ++c)
-				skymvp[3 * 4 + c] += d[0] * mvp[0 * 4 + c]
-								   + d[1] * mvp[1 * 4 + c]
-								   + d[2] * mvp[2 * 4 + c];
+				skymvp[3 * 4 + c] += d[0] * mvpLife[0 * 4 + c]	// mvpLife: on the table mvp is shrunk,
+								   + d[1] * mvpLife[1 * 4 + c]	// and the sky moved off to one side
+								   + d[2] * mvpLife[2 * 4 + c];	// (black round the table, test52)
 			D3D11_MAPPED_SUBRESOURCE sm{};
 			if (SUCCEEDED(TimedMap(g_pCB, D3D11_MAP_WRITE_DISCARD, &sm, 0)))
 			{
@@ -10111,6 +10572,9 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 					g_pCtx->OMSetBlendState(g_pBlendOpaque, kNoF, 0xFFFFFFFF);
 					g_bA2CBound = false;
 				}
+				// THE TABLE: the sky's ground fades out under the horizon (DrawTableHaze).
+				if (g_bTable && !g_bScopePass && !g_bMirrorPass && !bInterface)
+					DrawTableHaze(mvpLife);
 				// PUT THE STATE BACK. A pass must set its own state, and the world
 				// pass below inherits both of these; leaving the sky matrix in the
 				// constant buffer draws the whole level offset by the camera, and
@@ -10139,7 +10603,12 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 			DrawMenuSheetBackdrop(fFovX, fFovY);
 		// THE SKY BRUSHES, depth only: after the backdrop, before the world,
 		// colour masked so the picture stays the backdrop. See g_bSkyOccluder.
-		if (g_bSkyOccluder && g_pBlendNoColour && !g_bModelOnly && !bNoWorld)
+		// NOT ON THE TABLE: the table looks down on the whole level from above it,
+		// and the sky brushes over the map were a lid between the eyes and the
+		// match - the table went to bare sky once the zoom had lifted the eyes
+		// past them (headset, test54). The sky drawn first is the backdrop there.
+		const bool bTableNow = g_bTable && !g_bScopePass && !g_bMirrorPass && !bInterface;
+		if (g_bSkyOccluder && g_pBlendNoColour && !g_bModelOnly && !bNoWorld && !bTableNow)
 		{
 			bool bAnyOcc = false;
 			const float kZeroF[4] = { 0, 0, 0, 0 };
@@ -10166,7 +10635,26 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 		// MODELS (doors, the car's body, lid and hood) - mode 1 also took the
 		// M01S02 rooftop the player stands on, whose polygons wind the other
 		// way (desk, 24 September: 23% of the view black).
-		const bool bCullWorld = g_bWorldCull && g_pRSWorldCull;
+		if (bTableNow && g_nTableCullCycle > 0)
+		{
+			static int s_nCycleSaid = -1;
+			const int nWant = (int)((g_nFrames / (unsigned)g_nTableCullCycle) % 3);
+			if (nWant != s_nCycleSaid) { s_nCycleSaid = nWant; g_nTableCull = nWant; Log("  R3D TABLE CULL: %d (desk cycle, present %u)", nWant, (unsigned)g_nFrames); }
+		}
+		const bool bCullWorld = (g_bWorldCull || (bTableNow && g_nTableCull)) && g_pRSWorldCull;
+		// THE ROOFS COME OFF (g_bTableCut): from here to the pins, the cut.
+		bool bTableCutOn = false;
+		if (bTableNow && g_bTableCut && g_bTableCutAllow && g_pCBMir)
+		{
+			const float kCut[4] = { 0.0f, -1.0f, 0.0f, g_fTableCutY };
+			WriteMirCB(kCut, g_fMirLastVp, g_fMirLastOverlay, g_fMirLastHave);
+			g_pCtx->VSSetConstantBuffers(8, 1, &g_pCBMir);
+			g_pCtx->PSSetConstantBuffers(8, 1, &g_pCBMir);
+			bTableCutOn = true;
+			static long s_nCutSaid = 0;
+			if (s_nCutSaid++ < 2) Log("  R3D TABLE: the map cut at y %.0f, the roofs off", g_fTableCutY);
+		}
+		g_bTableCutLive = bTableCutOn;
 		bool bCullBound = false;
 		for (size_t b = 0; (g_bModelOnly || bNoWorld) ? false : b < g_Batches.size(); ++b)
 		{
@@ -10209,8 +10697,9 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 			if (g_nSkipBatch >= 0 && (int)b == g_nSkipBatch) continue;	// +StubSkipBatch N
 			if (bCullWorld)
 			{
-				const bool bWant = (g_bWorldCull == 1) || (g_bWorldCull == 2 && g_Batches[b].pSub != 0);
-				if (bWant != bCullBound) { g_pCtx->RSSetState(bWant ? ((g_bMirrorPass && g_pRSWorldCullFront) ? g_pRSWorldCullFront : g_pRSWorldCull) : g_pRS); bCullBound = bWant; }
+				const bool bWant = (g_bWorldCull == 1) || (g_bWorldCull == 2 && g_Batches[b].pSub != 0)
+								|| (bTableNow && g_nTableCull);
+				if (bWant != bCullBound) { g_pCtx->RSSetState(bWant ? (((g_bMirrorPass || (bTableNow && g_nTableCull == 2 && g_Batches[b].pSub == 0)) && g_pRSWorldCullFront) ? g_pRSWorldCullFront : g_pRSWorldCull) : g_pRS); bCullBound = bWant; }
 			}
 			ID3D11ShaderResourceView* pSRV =
 				BatchSRV(b);
@@ -10826,7 +11315,7 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 							const float* pl = g_fMirrorPlaneLive;
 							bMirrorKeeps = (pl[0]*mi.fPos[0] + pl[1]*mi.fPos[1] + pl[2]*mi.fPos[2] - pl[3]) > -fRad;
 						}
-						if (fwd4 < -fRad && !(mi.nFlags & VRMODEL_F_VIEWMODEL) && !bMirrorKeeps) { ++g_nCulledBehind; ++rBehind; continue; }
+						if (fwd4 < -fRad && !(mi.nFlags & VRMODEL_F_VIEWMODEL) && !bMirrorKeeps && !g_bTable) { ++g_nCulledBehind; ++rBehind; continue; }
 					}
 					if (mi.nNodeFirst + mi.nNodeCount > VRMODELS_MAX_NODES) { ++rNodes; continue; }
 					if (!mi.nNodeCount) { ++rNodes; continue; }
@@ -13346,6 +13835,8 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 						if (g_bScopePass && g_MeshRuns[r].nView) continue;
 						if (g_bMirrorPass && (g_MeshRuns[r].nView == 1 || g_MeshRuns[r].nView == 3)) continue;
 						if (!g_bMirrorPass && g_MeshRuns[r].nView == 2) continue;
+						if (g_bHolodeck && g_MeshRuns[r].nView != 1) continue;	// the Holodeck: the hands and the gun only
+						if (g_bTable && (g_MeshRuns[r].nView == 1 || g_MeshRuns[r].nView == 3)) continue;	// the table: not her own hands, gun or body
 						BindRunVB(g_MeshRuns[r].nVB, nVBBound, nRegionBytes);
 						g_pCtx->PSSetShaderResources(0, 1, &g_MeshRuns[r].pSRV);
 						// A pass must set its own state, and this one changes it
@@ -14346,6 +14837,8 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 					if (g_bScopePass && g_MeshRuns[r].nView) continue;	// the scope never sees the gun it sits on
 					if (g_bMirrorPass && (g_MeshRuns[r].nView == 1 || g_MeshRuns[r].nView == 3)) continue;	// nor does a mirror, nor the body with no head
 					if (!g_bMirrorPass && g_MeshRuns[r].nView == 2) continue;	// the reflection's body: mirrors only
+					if (g_bHolodeck && g_MeshRuns[r].nView != 1) continue;	// the Holodeck: the hands and the gun only
+					if (g_bTable && (g_MeshRuns[r].nView == 1 || g_MeshRuns[r].nView == 3)) continue;	// the table: not her own hands, gun or body
 					BindRunVB(g_MeshRuns[r].nVB, nVBBound, nRegionBytes);
 					g_pCtx->PSSetShaderResources(0, 1, &g_MeshRuns[r].pSRV);
 					// The SECOND mesh draw site. It needs the per-run blend as much as
@@ -14423,7 +14916,7 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 		// needs its sprites - the card IS a sprite - so the world gate sits
 		// on the glass batches below, not on the block.
 		if ((nGlassBatches || bAnySprites) && g_pBlendAlpha && g_pDSSNoWrite
-			&& !g_bModelOnly)
+			&& !g_bModelOnly && !g_bHolodeck)
 		{
 			const float kNoFactor2[4] = { 0, 0, 0, 0 };
 			g_pCtx->OMSetBlendState(g_pBlendAlpha, kNoFactor2, 0xFFFFFFFF);
@@ -15125,7 +15618,7 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 
 			// ---- PARTICLES, RAIN, WATER, CANVASES ----------------------
 			R3D_PHASE("the effects pass");
-			if (g_bPrims && g_bHavePrims && g_Prim.nRuns && g_bHaveCam)
+			if (g_bPrims && g_bHavePrims && g_Prim.nRuns && g_bHaveCam && !g_bHolodeck)
 				DrawPrimRuns(g_bWaterFirst ? -2 : -1);
 
 			// PUT THE STATE BACK. A pass must set its own state, and the model
@@ -15174,6 +15667,8 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 				for (size_t r = 0; r < g_MeshRuns.size(); ++r)
 				{
 					if (!g_MeshRuns[r].nBlend) continue;
+					if (g_bHolodeck && g_MeshRuns[r].nView != 1) continue;	// the Holodeck: the hands and the gun only
+					if (g_bTable && (g_MeshRuns[r].nView == 1 || g_MeshRuns[r].nView == 3)) continue;	// the table: not her own hands, gun or body
 					if (g_MeshRuns[r].nBlend != nBlendNow)
 					{
 						nBlendNow = g_MeshRuns[r].nBlend;
@@ -15319,9 +15814,19 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 			s_nEnvSaidAt = g_nFrames; s_nEnvWas = g_nEnvDraws;
 		}
 	}
-	if (g_bLightAddAllow && !bInterface && !g_bMirrorPass
+	if (g_bLightAddAllow && !bInterface && !g_bMirrorPass && !g_bHolodeck
 		&& (g_fLightAdd[0] > 0.002f || g_fLightAdd[1] > 0.002f || g_fLightAdd[2] > 0.002f))
 		DrawLightAdd();
+	if (g_bHolodeck && !bInterface && !g_bScopePass && !g_bMirrorPass)
+		DrawHolodeckSolid();
+	if (g_bTableCutLive && g_pCBMir)
+	{
+		const float kNoClip[4] = { 0, 0, 0, 1 };
+		WriteMirCB(kNoClip, g_fMirLastVp, g_fMirLastOverlay, g_fMirLastHave);
+		g_bTableCutLive = false;
+	}
+	if (g_bTable && !bInterface && !g_bScopePass && !g_bMirrorPass)
+		DrawTablePins();
 
 	// THE MULTISAMPLED WORLD, DOWN INTO THE BACK BUFFER, HERE.
 	//
@@ -15385,9 +15890,57 @@ void R3D_SetModelBoxes(int b) { g_bModelBoxes = b; }
 void R3D_SetModelMesh(int b) { g_bModelMesh = b; }
 void R3D_SetModelOnly(int b) { g_bModelOnly = b; }
 void R3D_SetInterfaceOnly(int b) { g_bInterfaceOnly = b ? 1 : 0; }
+void R3D_SetHolodeck(int b)
+{
+	const int n = b ? 1 : 0;
+	if (n != g_bHolodeck) Log("  R3D HOLODECK: %s", n ? "on - only the hands and the gun, over the room" : "off");
+	g_bHolodeck = n;
+}
+void R3D_SetTable(int bOn, const float* pX16, int nPins, const float* pPins, float fNear)
+{
+	g_fTableNear = (bOn && fNear > 0.0f) ? fNear : 0.0f;
+	const int n = (bOn && pX16) ? 1 : 0;
+	if (n != g_bTable) Log("  R3D TABLE: %s", n ? "on - the match on a table" : "off - life size");
+	g_bTable = n;
+	if (n) memcpy(g_fTableX, pX16, sizeof g_fTableX);
+	if (nPins < 0 || !pPins) nPins = 0;
+	if (nPins > kTablePinMax) nPins = kTablePinMax;
+	g_nTablePins = n ? nPins : 0;
+	if (!n) g_nTableSegs = 0;
+	if (g_nTablePins) memcpy(g_fTablePins, pPins, sizeof(float) * 7 * g_nTablePins);
+}
+void R3D_SetTableCut(int bOn, float fY)
+{
+	const int n = bOn ? 1 : 0;
+	if (n != g_bTableCut || (n && fabsf(fY - g_fTableCutY) > 1.0f))
+		Log("  R3D TABLE CUT: %s %.0f", n ? "on at y" : "off", fY);
+	g_bTableCut = n;
+	g_fTableCutY = fY;
+}
+void R3D_SetTableCutAllow(int b) { g_bTableCutAllow = b ? 1 : 0; }
+void R3D_SetTableMarks(int nSegs, const float* pSegs)
+{
+	if (nSegs < 0 || !pSegs) nSegs = 0;
+	if (nSegs > kTableSegMax) nSegs = kTableSegMax;
+	g_nTableSegs = nSegs;
+	if (nSegs) memcpy(g_fTableSegs, pSegs, sizeof(float) * 10 * nSegs);
+}
+int R3D_WorldBox(float* p6)
+{
+	// The trimmed play box when there is one (see g_bPlayBox), else the whole BSP.
+	if (!g_bWorldExt || !p6) return 0;
+	for (int k = 0; k < 3; ++k)
+	{
+		p6[k]     = g_bPlayBox ? g_fPlayMin[k] : g_fWorldExtMin[k];
+		p6[3 + k] = g_bPlayBox ? g_fPlayMax[k] : g_fWorldExtMax[k];
+	}
+	return 1;
+}
 void R3D_SetMipOffsetUV(int b) { g_bMipOffsetUV = b; }
 void R3D_SetMipOffsetSky(int b) { g_bMipOffsetSky = b; }
 void R3D_SetWorldCull(int b) { g_bWorldCull = b; }
+void R3D_SetTableCull(int b) { g_nTableCull = b; }
+void R3D_SetTableCullCycle(int n) { g_nTableCullCycle = n; }
 void R3D_SetMeshTint(int b)  { g_bMeshTint = b; }
 void R3D_SetTexHunt(int b)   { g_bTexHunt = b; }
 void R3D_SetIdxHunt(int b)   { g_bIdxHunt = b; }
@@ -18502,6 +19055,14 @@ extern "C" int __cdecl R3D_RayCast(const float* pFrom, const float* pTo, float* 
 // ---------------------------------------------------------------------------
 // R3D_PublishScope - where the scope looks from this frame, and how wide.
 // ---------------------------------------------------------------------------
+// R3D_SetScopeObserver - the client, each frame: 1 while the scope is at the
+// eye and the player has "Observer view through scopes" on. Kept for two
+// frames so one missed call does not blink the desktop.
+extern "C" void __cdecl R3D_SetScopeObserver(int bOn)
+{
+	g_nScopeObserverFrames = bOn ? 2 : 0;
+}
+
 extern "C" void __cdecl R3D_PublishScope(const VRScopeFrame* p)
 {
 	RenderGuard _renderGuard;
@@ -18553,6 +19114,13 @@ void R3D_DrawScopePass()
 				  0, 0, g_nScopeSize, g_nScopeSize, nullptr, 0, 0);
 	g_bScopePass = 0;
 	++g_nScopePasses;
+	// THE SCOPE ON THE DESKTOP: the same picture, to the host's observer view.
+	if (g_nScopeObserverFrames > 0)
+	{
+		--g_nScopeObserverFrames;
+		const uint32_t nSer = ES_PublishScope(g_pScopeTex);
+		if (nSer) VRB_PublishScopeSerial(nSer);
+	}
 	if (g_nScopePasses <= 3 || (g_nScopePasses % 900) == 0)
 		Log("  R3D SCOPE: pass %ld drawn (%.1f deg)", g_nScopePasses, g_Scope.fFovDeg);
 }
@@ -18571,7 +19139,7 @@ void R3D_DrawMirrorPass(const float* pPos, const float* pQuat,
 	const int ie = (nEye == 1) ? 1 : 0;
 	g_bMirrorThisFrame[ie] = 0;
 	g_nMirrorBatch[ie] = -1;
-	if (!g_bMirrors || !g_pPSMirror || !g_pDev || !g_pCtx || g_bMirrorPass || g_bScopePass) return;
+	if (!g_bMirrors || !g_pPSMirror || !g_pDev || !g_pCtx || g_bMirrorPass || g_bScopePass || g_bTable) return;
 	if (!g_pVB || !pPos || !pQuat || !g_nMirrorFaces) return;
 	if (nRight <= nLeft || nBottom <= nTop) return;
 	// One picture for both eyes: the right eye samples the left's.

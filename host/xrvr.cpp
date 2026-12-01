@@ -6,6 +6,8 @@
 
 #include "xrvr.h"
 #include "hostlog.h"
+#include "gof_signal.h"
+#include <cstddef>
 
 #include <d3dcompiler.h>
 #include <cmath>
@@ -27,6 +29,31 @@ namespace
 		r.x = a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y;
 		r.y = a.w * b.y + a.y * b.w + a.z * b.x - a.x * b.z;
 		r.z = a.w * b.z + a.z * b.w + a.x * b.y - a.y * b.x;
+		return r;
+	}
+
+	// Poses, as OpenXR composes them: a then b in a's frame.
+	XrVector3f QuatRotate(const XrQuaternionf& q, const XrVector3f& v)
+	{
+		const XrQuaternionf p{ v.x, v.y, v.z, 0.0f };
+		const XrQuaternionf c{ -q.x, -q.y, -q.z, q.w };
+		const XrQuaternionf r = QuatMul(QuatMul(q, p), c);
+		return XrVector3f{ r.x, r.y, r.z };
+	}
+	XrPosef PoseMul(const XrPosef& a, const XrPosef& b)
+	{
+		XrPosef r;
+		r.orientation = QuatMul(a.orientation, b.orientation);
+		const XrVector3f t = QuatRotate(a.orientation, b.position);
+		r.position = XrVector3f{ a.position.x + t.x, a.position.y + t.y, a.position.z + t.z };
+		return r;
+	}
+	XrPosef PoseInv(const XrPosef& a)
+	{
+		XrPosef r;
+		r.orientation = XrQuaternionf{ -a.orientation.x, -a.orientation.y, -a.orientation.z, a.orientation.w };
+		const XrVector3f t = QuatRotate(r.orientation, a.position);
+		r.position = XrVector3f{ -t.x, -t.y, -t.z };
 		return r;
 	}
 
@@ -66,6 +93,19 @@ VSOut VSMain(uint id : SV_VertexID)
     float2 uv = float2((id << 1) & 2, id & 2);
     o.uv  = uv;
     o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    return o;
+}
+
+// THE MENU PANEL IN 3D: the four corners of the world-locked panel, already
+// projected into this eye's clip space on the CPU (XrVr::SubmitEye). Drawn as a
+// strip; the hardware's perspective-correct interpolation keeps the picture
+// flat on the panel. uv 0..1 maps into the source rectangle as PSMain does.
+cbuffer Panel : register(b1) { float4 gClip[4]; };
+VSOut VSPanel(uint id : SV_VertexID)
+{
+    VSOut o;
+    o.uv  = float2(id & 1, id >> 1);
+    o.pos = gClip[id];
     return o;
 }
 
@@ -122,7 +162,10 @@ float4 PSUpscale(VSOut i) : SV_TARGET
 {
     uint2 dim;
     gTex.GetDimensions(dim.x, dim.y);
-    return float4(CatmullRom(gRect.xy + i.uv * gRect.zw, float2(dim)), 1.0);
+    // The alpha as drawn: the Holodeck's room shows through where the game
+    // drew nothing, and a layer that ignores alpha ignores this too.
+    float a = gTex.SampleLevel(gSmp, (gRect.xy + i.uv * gRect.zw) / float2(dim), 0).a;
+    return float4(CatmullRom(gRect.xy + i.uv * gRect.zw, float2(dim)), a);
 }
 
 // FXAA. A 2000-era renderer has no anti-aliasing of its own, and in a headset
@@ -142,7 +185,8 @@ float4 PSFxaa(VSOut i) : SV_TARGET
     float3 cNE = gTex.SampleLevel(gSmp, t + float2( 1,-1) * rcp, 0).rgb;
     float3 cSW = gTex.SampleLevel(gSmp, t + float2(-1, 1) * rcp, 0).rgb;
     float3 cSE = gTex.SampleLevel(gSmp, t + float2( 1, 1) * rcp, 0).rgb;
-    float3 cM  = gTex.SampleLevel(gSmp, t, 0).rgb;
+    float4 cM4 = gTex.SampleLevel(gSmp, t, 0);
+    float3 cM  = cM4.rgb;
 
     float lNW = dot(cNW, L), lNE = dot(cNE, L);
     float lSW = dot(cSW, L), lSE = dot(cSE, L);
@@ -152,7 +196,7 @@ float4 PSFxaa(VSOut i) : SV_TARGET
     float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
 
     // Leave flat areas untouched - only work on edges.
-    if ((lMax - lMin) < max(0.0312, lMax * 0.125)) return float4(cM, 1.0);
+    if ((lMax - lMin) < max(0.0312, lMax * 0.125)) return float4(cM, cM4.a);
 
     float2 dir;
     dir.x = -((lNW + lNE) - (lSW + lSE));
@@ -168,7 +212,7 @@ float4 PSFxaa(VSOut i) : SV_TARGET
                                  gTex.SampleLevel(gSmp, t + dir *  0.5, 0).rgb);
 
     float lB = dot(b, L);
-    return float4((lB < lMin || lB > lMax) ? a : b, 1.0);
+    return float4((lB < lMin || lB > lMax) ? a : b, cM4.a);
 }
 )";
 
@@ -252,6 +296,28 @@ bool XrVr::CreateInstance()
 			szBook[0] = 0;
 	}
 
+	// THE HOLODECK. The Game Or Die Features layer ships in features\ beside
+	// the host; its folder goes on the same path, after the book's.
+	char szFeat[MAX_PATH] = "";
+	{
+		char szExe[MAX_PATH] = "";
+		GetModuleFileNameA(nullptr, szExe, MAX_PATH);
+		char* pSlash = strrchr(szExe, '\\');
+		if (pSlash) *pSlash = 0;
+		sprintf_s(szFeat, "%s\\features", szExe);
+		char szJson[MAX_PATH];
+		sprintf_s(szJson, "%s\\GameOrDieFeatures.json", szFeat);
+		if (GetFileAttributesA(szJson) != INVALID_FILE_ATTRIBUTES)
+		{
+			char szPath[2 * MAX_PATH + 2];
+			if (szBook[0]) sprintf_s(szPath, "%s;%s", szBook, szFeat);
+			else strcpy_s(szPath, szFeat);
+			SetEnvironmentVariableA("XR_API_LAYER_PATH", szPath);
+		}
+		else
+			szFeat[0] = 0;
+	}
+
 	// XR_FB_display_refresh_rate is optional: it lets us ASK the runtime to run
 	// at 90 Hz rather than depending on a Virtual Desktop setting the player has
 	// to find. Only request it if the runtime actually advertises it, because
@@ -266,21 +332,33 @@ bool XrVr::CreateInstance()
 	// refresh extension, asked for only when the runtime lists it, so Virtual
 	// Desktop and every other runtime never see the name.
 	static const char* kFrameExt = "XR_VALVE_frame_controller_interaction";
+	// The Touch Plus (Quest 3's own) and Touch Pro profiles, the same rule.
+	static const char* kTouchPlusExt = "XR_META_touch_controller_plus";
+	static const char* kTouchProExt  = "XR_FB_touch_controller_pro";
 	m_bHaveRefreshExt = false;
 	m_bHaveFrameExt = false;
+	m_bHaveTouchPlusExt = m_bHaveTouchProExt = false;
 	for (uint32_t i = 0; i < nExtCount; ++i)
 	{
 		if (strcmp(props[i].extensionName, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME) == 0)
 			m_bHaveRefreshExt = true;
 		if (strcmp(props[i].extensionName, kFrameExt) == 0)
 			m_bHaveFrameExt = true;
+		if (strcmp(props[i].extensionName, kTouchPlusExt) == 0)
+			m_bHaveTouchPlusExt = true;
+		if (strcmp(props[i].extensionName, kTouchProExt) == 0)
+			m_bHaveTouchProExt = true;
 	}
 
-	const char* exts[3] = { XR_KHR_D3D11_ENABLE_EXTENSION_NAME, nullptr, nullptr };
+	const char* exts[5] = { XR_KHR_D3D11_ENABLE_EXTENSION_NAME, nullptr, nullptr, nullptr, nullptr };
 	uint32_t nExts = 1;
-	if (m_bHaveRefreshExt) exts[nExts++] = XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME;
-	if (m_bHaveFrameExt)   exts[nExts++] = kFrameExt;
+	if (m_bHaveRefreshExt)   exts[nExts++] = XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME;
+	if (m_bHaveFrameExt)     exts[nExts++] = kFrameExt;
+	if (m_bHaveTouchPlusExt) exts[nExts++] = kTouchPlusExt;
+	if (m_bHaveTouchProExt)  exts[nExts++] = kTouchProExt;
 	Msg("Steam Frame controller profile: %s", m_bHaveFrameExt ? "offered - enabled" : "not offered by this runtime");
+	Msg("Touch Plus / Touch Pro profiles: %s / %s", m_bHaveTouchPlusExt ? "enabled" : "not offered",
+		m_bHaveTouchProExt ? "enabled" : "not offered");
 
 	XrInstanceCreateInfo ici{ XR_TYPE_INSTANCE_CREATE_INFO };
 	strcpy_s(ici.applicationInfo.applicationName, "No One Lives Forever VR");
@@ -293,30 +371,48 @@ bool XrVr::CreateInstance()
 	// Asked for by name only when the loader lists it; if the instance still
 	// will not come up with it, it comes up without it and there is no book.
 	static const char* kBookLayer = "XR_APILAYER_GAMEORDIE_game_tome";
+	static const char* kFeatLayer = "XR_APILAYER_GAMEORDIE_features";
 	m_bBookLayer = false;
-	if (szBook[0])
+	m_bFeatLayer = false;
+	if (szBook[0] || szFeat[0])
 	{
 		uint32_t nLayers = 0;
 		xrEnumerateApiLayerProperties(0, &nLayers, nullptr);
 		std::vector<XrApiLayerProperties> lp(nLayers, { XR_TYPE_API_LAYER_PROPERTIES });
 		if (nLayers) xrEnumerateApiLayerProperties(nLayers, &nLayers, lp.data());
 		for (uint32_t i = 0; i < nLayers; ++i)
-			if (strcmp(lp[i].layerName, kBookLayer) == 0) m_bBookLayer = true;
-		if (!m_bBookLayer) Msg("book: GameTome\\ is here but the loader does not list its layer");
+		{
+			if (szBook[0] && strcmp(lp[i].layerName, kBookLayer) == 0) m_bBookLayer = true;
+			if (szFeat[0] && strcmp(lp[i].layerName, kFeatLayer) == 0) m_bFeatLayer = true;
+		}
+		if (szBook[0] && !m_bBookLayer) Msg("book: GameTome\\ is here but the loader does not list its layer");
+		if (szFeat[0] && !m_bFeatLayer) Msg("holodeck: features\\ is here but the loader does not list its layer");
 	}
-	if (m_bBookLayer)
+	// The book's layer first, nearest the game; the Holodeck's after it.
+	const char* layerNames[2];
+	auto SetLayers = [&]()
 	{
-		ici.enabledApiLayerCount = 1;
-		ici.enabledApiLayerNames = &kBookLayer;
-	}
+		uint32_t n = 0;
+		if (m_bBookLayer) layerNames[n++] = kBookLayer;
+		if (m_bFeatLayer) layerNames[n++] = kFeatLayer;
+		ici.enabledApiLayerCount = n;
+		ici.enabledApiLayerNames = n ? layerNames : nullptr;
+	};
+	SetLayers();
 
 	XrResult rci = xrCreateInstance(&ici, &m_Instance);
+	if (XR_FAILED(rci) && m_bFeatLayer)
+	{
+		Msg("holodeck: the instance would not start with the Holodeck's layer (%d) - starting without it", (int)rci);
+		m_bFeatLayer = false;
+		SetLayers();
+		rci = xrCreateInstance(&ici, &m_Instance);
+	}
 	if (XR_FAILED(rci) && m_bBookLayer)
 	{
 		Msg("book: the instance would not start with the book's layer (%d) - starting without it", (int)rci);
 		m_bBookLayer = false;
-		ici.enabledApiLayerCount = 0;
-		ici.enabledApiLayerNames = nullptr;
+		SetLayers();
 		rci = xrCreateInstance(&ici, &m_Instance);
 	}
 	if (XR_FAILED(rci))
@@ -326,6 +422,9 @@ bool XrVr::CreateInstance()
 		return false;
 	}
 	Msg("book: %s", m_bBookLayer ? "the Game Tome layer is enabled" : "none (no GameTome folder beside the host)");
+	Msg("holodeck: %s", m_bFeatLayer ? "the Game Or Die Features layer is enabled"
+		: "none (no features folder beside the host)");
+	if (m_bFeatLayer) Features();
 
 	XrInstanceProperties ip{ XR_TYPE_INSTANCE_PROPERTIES };
 	xrGetInstanceProperties(m_Instance, &ip);
@@ -655,6 +754,32 @@ bool XrVr::CreateSwapchains(int nWidth, int nHeight)
 			m_nOvlW = nWidth; m_nOvlH = nHeight;
 		}
 	}
+	// THE GRAB BAR'S CHAIN: a small card cleared to one colour per frame.
+	if (m_Bar.handle == XR_NULL_HANDLE)
+	{
+		XrSwapchainCreateInfo sci{ XR_TYPE_SWAPCHAIN_CREATE_INFO };
+		sci.usageFlags  = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+		sci.format      = chosen;
+		sci.sampleCount = 1;
+		sci.width       = 64;
+		sci.height      = 8;
+		sci.faceCount   = 1;
+		sci.arraySize   = 1;
+		sci.mipCount    = 1;
+		if (XR_FAILED(xrCreateSwapchain(m_Session, &sci, &m_Bar.handle)))
+		{
+			Msg("WARNING: no swapchain for the panels' grab bar - panels can still be grabbed, the bar is not drawn");
+			m_Bar.handle = XR_NULL_HANDLE;
+		}
+		else
+		{
+			uint32_t count = 0;
+			xrEnumerateSwapchainImages(m_Bar.handle, 0, &count, nullptr);
+			m_Bar.images.resize(count, { XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR });
+			xrEnumerateSwapchainImages(m_Bar.handle, count, &count,
+				(XrSwapchainImageBaseHeader*)m_Bar.images.data());
+		}
+	}
 	Msg("swapchains %dx%d, %u images each", nWidth, nHeight,
 		(unsigned)m_Eyes[0].images.size());
 	m_bLoggedSubRect = false;		// re-log the mapping after any resize
@@ -720,6 +845,25 @@ bool XrVr::CreateBlitter(ID3D11Device* pDevice)
 	bd.BindFlags      = D3D11_BIND_CONSTANT_BUFFER;
 	bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 	pDevice->CreateBuffer(&bd, nullptr, &m_pCB);
+
+	ID3DBlob* pVPb = nullptr;
+	if (SUCCEEDED(D3DCompile(kBlitHLSL, strlen(kBlitHLSL), nullptr, nullptr, nullptr,
+		"VSPanel", "vs_4_0", 0, 0, &pVPb, &pErr)))
+	{
+		pDevice->CreateVertexShader(pVPb->GetBufferPointer(), pVPb->GetBufferSize(), nullptr, &m_pVSPanel);
+		pVPb->Release();
+		D3D11_BUFFER_DESC pb{};
+		pb.ByteWidth      = 64;
+		pb.Usage          = D3D11_USAGE_DYNAMIC;
+		pb.BindFlags      = D3D11_BIND_CONSTANT_BUFFER;
+		pb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+		pDevice->CreateBuffer(&pb, nullptr, &m_pCBPanel);
+	}
+	else
+	{
+		Msg("blitter: menu panel shader failed: %s - menus stay a flat quad", pErr ? (const char*)pErr->GetBufferPointer() : "?");
+	}
+	Msg("blitter: menu panel in 3D %s", (m_pVSPanel && m_pCBPanel) ? "ready" : "NOT available");
 
 	const bool ok = m_pVS && m_pPS && m_pSampler && m_pCB;
 	Msg("blitter: %s", ok ? "ready (scaled blits available)" : "FAILED - menus will be cropped");
@@ -903,6 +1047,12 @@ bool XrVr::SubmitEye(ID3D11DeviceContext* pCtx, ID3D11Texture2D* pSrc,
 {
 	EyeChain& eye = (nEye >= 2) ? m_Ovl : m_Eyes[nEye];
 	eye.submitted = false;
+	eye.panel3D   = false;
+	// The menu drawn by us as a world-locked panel in each eye (see EndFrame):
+	// needs this frame's eye poses and an anchored panel. The first menu frame
+	// has no anchor yet and goes out the old way.
+	const bool bPanel3D = bPanel && nEye < 2 && m_bPanelStereo && m_pVSPanel && m_pCBPanel
+		&& m_bViewsValid && m_bMenuAnchored;
 	if (!eye.handle || eye.images.empty()) return false;
 
 	XrSwapchainImageAcquireInfo ai{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
@@ -917,7 +1067,7 @@ bool XrVr::SubmitEye(ID3D11DeviceContext* pCtx, ID3D11Texture2D* pSrc,
 	// The overlay never takes the shader path: it must keep its alpha.
 	const bool bNeedShader = (nEye >= 2)
 		? ((nWidth != m_nOvlW) || (nHeight != m_nOvlH))
-		: ((nWidth != m_nWidth) || (nHeight != m_nHeight) || (m_bAntiAlias && m_pPSFxaa));
+		: ((nWidth != m_nWidth) || (nHeight != m_nHeight) || (m_bAntiAlias && m_pPSFxaa) || bPanel3D);
 	// Say so, once per mismatch, if the overlay is about to lose its alpha:
 	// that is the opaque black pause card (vrmain.cpp, the swapchain check).
 	if (nEye >= 2 && bNeedShader)
@@ -1084,6 +1234,83 @@ bool XrVr::SubmitEye(ID3D11DeviceContext* pCtx, ID3D11Texture2D* pSrc,
 					(!bPanel && fW < (float)m_nWidth * 0.99f)
 						? "   <- THE WORLD IS IN A BOX" : "");
 			}
+			// THE MENU PANEL IN 3D. The panel stays where AnchorMenuPanel put it
+			// (in the space m_Views are located in) and this eye looks at it from
+			// where it is, through its own frustum, using its own half of the
+			// window. EndFrame then submits the two eyes as a projection layer
+			// with these same poses, so the compositor reprojects them like the
+			// world. Same size on the panel as the quad showed: the letterboxed
+			// picture's share of the eye, times the panel's width.
+			bool bDrewPanel = false;
+			if (bPanel3D)
+			{
+				const float W  = m_fMenuWidth * fW / (float)m_nWidth;
+				const float H  = m_fMenuWidth * fH / (float)m_nWidth;
+				const XrQuaternionf& mq = m_MenuPose.orientation;
+				const XrVector3f&    mp = m_MenuPose.position;
+				const XrPosef&       ep = m_Views[nEye].pose;
+				const XrFovf&        ef = m_Views[nEye].fov;
+				const float tL = tanf(ef.angleLeft), tR = tanf(ef.angleRight);
+				const float tU = tanf(ef.angleUp),   tD = tanf(ef.angleDown);
+				// rotate v by q (q v q*)
+				auto Rot = [](const XrQuaternionf& q, float x, float y, float z, float o[3])
+				{
+					const float tx = 2.0f * (q.y * z - q.z * y);
+					const float ty = 2.0f * (q.z * x - q.x * z);
+					const float tz = 2.0f * (q.x * y - q.y * x);
+					o[0] = x + q.w * tx + (q.y * tz - q.z * ty);
+					o[1] = y + q.w * ty + (q.z * tx - q.x * tz);
+					o[2] = z + q.w * tz + (q.x * ty - q.y * tx);
+				};
+				const XrQuaternionf eInv{ -ep.orientation.x, -ep.orientation.y, -ep.orientation.z, ep.orientation.w };
+				// corners in strip order: top-left, top-right, bottom-left, bottom-right (uv 00 10 01 11)
+				const float cx[4] = { -0.5f, 0.5f, -0.5f, 0.5f };
+				const float cy[4] = {  0.5f, 0.5f, -0.5f, -0.5f };
+				float clip[16];
+				for (int c = 0; c < 4; ++c)
+				{
+					float w[3], v[3];
+					Rot(mq, cx[c] * W, cy[c] * H, 0.0f, w);
+					w[0] += mp.x - ep.position.x; w[1] += mp.y - ep.position.y; w[2] += mp.z - ep.position.z;
+					Rot(eInv, w[0], w[1], w[2], v);
+					const float cw = -v[2];				// OpenXR views look down -z
+					clip[c * 4 + 0] = (2.0f * v[0] - (tR + tL) * cw) / (tR - tL);
+					clip[c * 4 + 1] = (2.0f * v[1] - (tU + tD) * cw) / (tU - tD);
+					clip[c * 4 + 2] = 0.5f * cw;			// inside 0..w in front, clipped behind
+					clip[c * 4 + 3] = cw;
+				}
+				D3D11_MAPPED_SUBRESOURCE pm{};
+				if (SUCCEEDED(pCtx->Map(m_pCBPanel, 0, D3D11_MAP_WRITE_DISCARD, 0, &pm)))
+				{
+					memcpy(pm.pData, clip, sizeof(clip));
+					pCtx->Unmap(m_pCBPanel, 0);
+					D3D11_VIEWPORT fv{ 0.0f, 0.0f, (float)m_nWidth, (float)m_nHeight, 0.0f, 1.0f };
+					pCtx->OMSetRenderTargets(1, &pRTV, nullptr);
+					pCtx->RSSetViewports(1, &fv);
+					pCtx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+					pCtx->IASetInputLayout(nullptr);
+					pCtx->VSSetShader(m_pVSPanel, nullptr, 0);
+					pCtx->VSSetConstantBuffers(1, 1, &m_pCBPanel);
+					pCtx->PSSetShader(m_pPSUpscale ? m_pPSUpscale : m_pPS, nullptr, 0);
+					pCtx->PSSetConstantBuffers(0, 1, &m_pCB);
+					pCtx->PSSetShaderResources(0, 1, &pSRV);
+					pCtx->PSSetSamplers(0, 1, &m_pSampler);
+					pCtx->Draw(4, 0);
+					ID3D11ShaderResourceView* pNullP = nullptr;
+					pCtx->PSSetShaderResources(0, 1, &pNullP);
+					pCtx->OMSetRenderTargets(0, nullptr, nullptr);
+					bDrewPanel = true;
+					eye.panel3D = true;
+					if (!m_bLoggedPanel3D[nEye])
+					{
+						m_bLoggedPanel3D[nEye] = true;
+						Msg("menu panel in 3D: eye %d from source x %d, %.2f x %.2f m on the panel, corners at clip x %.2f..%.2f",
+							nEye, nSrcX, W, H, clip[0] / clip[3], clip[4] / clip[7]);
+					}
+				}
+			}
+			if (!bDrewPanel)
+			{
 			pCtx->OMSetRenderTargets(1, &pRTV, nullptr);
 			pCtx->RSSetViewports(1, &vp);
 			pCtx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1106,6 +1333,7 @@ bool XrVr::SubmitEye(ID3D11DeviceContext* pCtx, ID3D11Texture2D* pSrc,
 			ID3D11ShaderResourceView* pNull = nullptr;
 			pCtx->PSSetShaderResources(0, 1, &pNull);
 			pCtx->OMSetRenderTargets(0, nullptr, nullptr);
+			}
 		}
 		if (pSRV) pSRV->Release();
 		if (pRTV) pRTV->Release();
@@ -1125,6 +1353,24 @@ bool XrVr::SubmitEye(ID3D11DeviceContext* pCtx, ID3D11Texture2D* pSrc,
 		}
 	}
 
+	if (m_bPhotoPending && nEye == 0)
+	{
+		m_bPhotoPending = false;
+		ID3D11Device* pDev = nullptr;
+		pCtx->GetDevice(&pDev);
+		if (pDev)
+		{
+			SYSTEMTIME st;
+			GetLocalTime(&st);
+			CreateDirectoryA("Screenshots", nullptr);
+			char path[MAX_PATH];
+			sprintf_s(path, "Screenshots\\NOLF-%04d%02d%02d-%02d%02d%02d.bmp",
+				st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+			DumpTexture(pDev, pCtx, eye.images[eye.acquired].texture, path);
+			pDev->Release();
+		}
+	}
+
 	XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
 	{
 		const XrResult rr = xrReleaseSwapchainImage(eye.handle, &ri);
@@ -1136,8 +1382,46 @@ bool XrVr::SubmitEye(ID3D11DeviceContext* pCtx, ID3D11Texture2D* pSrc,
 	return true;
 }
 
+void XrVr::SubmitBar(ID3D11DeviceContext* pCtx, const XrPosef& pose, float fW, float fH, bool bHot)
+{
+	if (!pCtx || !m_pDevice || m_Bar.handle == XR_NULL_HANDLE || m_Bar.images.empty()) return;
+	XrSwapchainImageAcquireInfo ai{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
+	if (XR_FAILED(xrAcquireSwapchainImage(m_Bar.handle, &ai, &m_Bar.acquired))) return;
+	XrSwapchainImageWaitInfo wi{ XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
+	wi.timeout = 20000000;	// 20 ms
+	if (XR_FAILED(xrWaitSwapchainImage(m_Bar.handle, &wi))) return;
+	DXGI_FORMAT f = (DXGI_FORMAT)m_nSwapFormat;
+	if (f == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) f = DXGI_FORMAT_B8G8R8A8_UNORM;
+	if (f == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) f = DXGI_FORMAT_R8G8B8A8_UNORM;
+	D3D11_RENDER_TARGET_VIEW_DESC rd{};
+	rd.Format = f; rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+	ID3D11RenderTargetView* pRTV = nullptr;
+	if (SUCCEEDED(m_pDevice->CreateRenderTargetView(m_Bar.images[m_Bar.acquired].texture, &rd, &pRTV)) && pRTV)
+	{
+		// Premultiplied: brass while a hand is on it, a soft grey otherwise.
+		const float kHot[4]  = { 0.90f, 0.72f, 0.30f, 1.0f };
+		const float kIdle[4] = { 0.42f, 0.42f, 0.42f, 0.6f };
+		pCtx->ClearRenderTargetView(pRTV, bHot ? kHot : kIdle);
+		pRTV->Release();
+	}
+	XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+	xrReleaseSwapchainImage(m_Bar.handle, &ri);
+	m_BarQuad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+	m_BarQuad.space = m_Space;
+	m_BarQuad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+	m_BarQuad.subImage.swapchain = m_Bar.handle;
+	m_BarQuad.subImage.imageRect.offset = { 0, 0 };
+	m_BarQuad.subImage.imageRect.extent = { 64, 8 };
+	m_BarQuad.subImage.imageArrayIndex = 0;
+	m_BarQuad.pose = pose;
+	m_BarQuad.size.width = fW;
+	m_BarQuad.size.height = fH;
+	m_Bar.submitted = true;
+}
+
 void XrVr::AnchorPausePanel()
 {
+	if (m_bPauseMoved && m_bPauseAnchored) return;	// the player put it there
 	if (!m_bViewsValid) { m_bPauseAnchored = false; return; }
 	XrPosef head = m_Views[0].pose;
 	head.position = HeadMidpoint();
@@ -1159,6 +1443,7 @@ void XrVr::AnchorPausePanel()
 
 void XrVr::AnchorMenuPanel()
 {
+	if (m_bMenuMoved && m_bMenuAnchored) return;	// the player put it there
 	if (!m_bViewsValid) { m_bMenuAnchored = false; return; }
 
 	// Place the panel a couple of metres ahead of the head, upright - yaw only,
@@ -1190,6 +1475,7 @@ void XrVr::UpdateMenuAnchor()
 {
 	if (!m_bViewsValid) return;
 	if (!m_bMenuAnchored) { AnchorMenuPanel(); return; }
+	if (m_bMenuMoved) return;			// put there by hand: it stays
 
 	XrPosef head = m_Views[0].pose;
 	head.position = HeadMidpoint();			// not the left eye - see HeadMidpoint
@@ -1235,7 +1521,7 @@ bool XrVr::BookShowing()
 		if (now - m_fBookTryMs < 2000.0) return false;
 		m_fBookTryMs = now;
 		char szName[96];
-		sprintf_s(szName, "Local\\the author.GameTome.%lu", GetCurrentProcessId());
+		sprintf_s(szName, "Local\\GameOrDie.GameTome.%lu", GetCurrentProcessId());
 		HANDLE h = OpenFileMappingA(FILE_MAP_READ, FALSE, szName);
 		if (!h) return false;
 		const volatile long* p = (const volatile long*)MapViewOfFile(h, FILE_MAP_READ, 0, 0, 540);
@@ -1259,13 +1545,134 @@ bool XrVr::BookShowing()
 	return b;
 }
 
+// The Features layer's block: made when the instance is created, named for
+// this process. Looked for every two seconds until it is there, then kept.
+// Once: the game's name and where the player's fits are kept.
+gof_signal* XrVr::Features()
+{
+	if (!m_bFeatLayer) return nullptr;
+	if (m_pFeat) return m_pFeat;
+	const double now = HostLog::NowMs();
+	if (now - m_fFeatTryMs < 2000.0) return nullptr;
+	m_fFeatTryMs = now;
+	char szName[96];
+	sprintf_s(szName, GOF_SIGNAL_NAME, GetCurrentProcessId());
+	HANDLE h = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, szName);
+	if (!h) return nullptr;
+	gof_signal* p = (gof_signal*)MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+	const size_t kNeed = offsetof(gof_signal, profile) + sizeof(p->profile);
+	if (!p || p->magic != GOF_SIGNAL_MAGIC || p->size < kNeed)
+	{
+		Msg("holodeck: %s is not a block this host reads (magic %08x, %u bytes) - no Holodeck", szName,
+			p ? p->magic : 0u, p ? p->size : 0u);
+		if (p) UnmapViewOfFile(p);
+		CloseHandle(h);
+		m_bFeatLayer = false;
+		return nullptr;
+	}
+	m_hFeatMap = h;
+	m_pFeat = p;
+	strcpy_s(p->game, "nolf");
+	// Beside the game's own settings: game\, which sits beside host\.
+	char szExe[MAX_PATH] = "";
+	GetModuleFileNameA(nullptr, szExe, MAX_PATH);
+	char* pSlash = strrchr(szExe, '\\');
+	if (pSlash) *pSlash = 0;
+	char szDir[MAX_PATH + 16];
+	sprintf_s(szDir, "%s\\..\\game", szExe);
+	if (!GetFullPathNameA(szDir, sizeof(p->save_dir), p->save_dir, nullptr))
+		strcpy_s(p->save_dir, szDir);
+	Msg("holodeck: the layer's block is open (%u bytes, ready %ld), fits kept in %s\\nolf-calibration.txt",
+		p->size, (long)p->ready, p->save_dir);
+	return p;
+}
+
+bool XrVr::RoomShowing()
+{
+	gof_signal* p = Features();
+	if (!p) return false;
+	const long r = p->room;
+	if (r != m_nRoomWas)
+	{
+		Msg("holodeck: %s", r == GOF_ROOM_CLOSED ? "closed - the game's panels are back"
+			: r == GOF_ROOM_GUN ? "the Firing Range" : "open (the Grip station) - the game's panels step aside");
+		m_nRoomWas = r;
+	}
+	return r != GOF_ROOM_CLOSED;
+}
+
+// THE PLAYER'S FITS, applied where the hands come in, so the drawn hands, the
+// drawn gun and the shot all follow them. The layer's contract is in the grip
+// space (grip * fit * the game's own placement); this game places everything
+// from the AIM pose, so the fit goes in as aim * (G * fit * G^-1), G being
+// the grip in aim space. The gun hand takes the gun's fit while a gun is in
+// it, each other hand its own. With no layer, or none written yet, no change.
+void XrVr::ApplyFits()
+{
+	gof_signal* p = Features();
+	if (!p || !p->ready) return;
+	const int nGunHand = p->left_handed ? 0 : 1;
+
+	// Where this game's shots leave each gun, in the right hand's grip space:
+	// from the aim pose, along its forward (the shot follows the hand).
+	if (m_Hands[1].bGripValid && p->ngun > 0)
+	{
+		const XrPosef gi = PoseInv(m_Hands[1].aimToGrip);
+		const XrVector3f fwd = QuatRotate(gi.orientation, XrVector3f{ 0.0f, 0.0f, -1.0f });
+		const int n = p->ngun < GOF_GUNS ? (int)p->ngun : GOF_GUNS;
+		for (int i = 0; i < n; ++i)
+		{
+			p->gun[i].muzzle[0] = gi.position.x; p->gun[i].muzzle[1] = gi.position.y; p->gun[i].muzzle[2] = gi.position.z;
+			p->gun[i].shot[0] = fwd.x; p->gun[i].shot[1] = fwd.y; p->gun[i].shot[2] = fwd.z;
+		}
+	}
+
+	// The fits, between two equal, even values of seq.
+	gof_pose fit[2]{}, gunFit{};
+	bool bRead = false;
+	for (int tries = 0; tries < 3 && !bRead; ++tries)
+	{
+		const long a = p->seq;
+		if (a & 1) continue;
+		fit[0] = p->hand[0]; fit[1] = p->hand[1]; gunFit = p->gun_fit;
+		bRead = (p->seq == a);
+	}
+	if (!bRead) return;
+	const bool bGun = p->gun_in_hand >= 0 || p->room == GOF_ROOM_GUN;
+	static bool s_bSaid = false;
+	for (int h = 0; h < 2; ++h)
+	{
+		HandState& hs = m_Hands[h];
+		if (!hs.bActive || !hs.bGripValid) continue;
+		const gof_pose& f = (h == nGunHand && bGun) ? gunFit : fit[h];
+		const float n = f.q[0] * f.q[0] + f.q[1] * f.q[1] + f.q[2] * f.q[2] + f.q[3] * f.q[3];
+		if (n < 0.5f || n > 1.5f) continue;		// none written yet
+		XrPosef F;
+		F.orientation = XrQuaternionf{ f.q[0], f.q[1], f.q[2], f.q[3] };
+		F.position = XrVector3f{ f.p[0], f.p[1], f.p[2] };
+		const XrPosef& G = hs.aimToGrip;
+		hs.pose = PoseMul(hs.pose, PoseMul(G, PoseMul(F, PoseInv(G))));
+		if (!s_bSaid && (fabsf(f.p[0]) + fabsf(f.p[1]) + fabsf(f.p[2]) > 1e-4f || fabsf(f.q[3]) < 0.99999f))
+		{
+			s_bSaid = true;
+			Msg("holodeck: the player's fit is on the %s hand (%.3f %.3f %.3f m, rotation %.4f %.4f %.4f %.4f, profile %s)",
+				h ? "right" : "left", f.p[0], f.p[1], f.p[2], f.q[0], f.q[1], f.q[2], f.q[3], p->profile);
+		}
+	}
+}
+
 void XrVr::EndFrame(bool bHaveImage, bool bMenu, bool bPauseQuad)
 {
 	if (!m_bRunning) return;
 
 	// The book stands in for the menu while it is open; the layer adds its own
-	// layer on top of whatever is submitted here.
-	const bool bBook = BookShowing();
+	// layer on top of whatever is submitted here. The Holodeck the same: its
+	// room is drawn behind the hands and the gun, and no panel of the game's
+	// shows meanwhile.
+	const bool bBook = BookShowing() || RoomShowing();
+	// The grab bar, if the host drew one this frame (SubmitBar).
+	const bool bBar = m_Bar.submitted && !bBook;
+	m_Bar.submitted = false;
 
 	// Set again below only when this frame is the world in the eyes; a menu
 	// quad or a frame with no image leaves the spectator on the plain view.
@@ -1274,6 +1681,44 @@ void XrVr::EndFrame(bool bHaveImage, bool bMenu, bool bPauseQuad)
 	// --- menus: a world-locked quad, not a projection layer ----------------
 	// Drawn into the eyes, a menu is welded to the head and drags with every
 	// movement. A quad sits in space and the head moves around it.
+	if (bMenu && bHaveImage && m_bViewsValid && m_Eyes[0].submitted && m_Eyes[1].submitted
+		&& m_Eyes[0].panel3D && m_Eyes[1].panel3D)
+	{
+		// THE MENU PANEL IN 3D (SubmitEye drew it into each eye from its own
+		// half): declared with the very poses and frustums it was drawn with,
+		// in the space they were located in, so it is one more projection
+		// layer - per-eye pictures that every runtime takes, which a quad
+		// cannot carry (VirtualDesktopXR refuses per-eye quads).
+		XrCompositionLayerProjectionView pv[2]{};
+		for (int e = 0; e < 2; ++e)
+		{
+			pv[e].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+			pv[e].pose = m_Views[e].pose;
+			pv[e].fov  = m_Views[e].fov;
+			pv[e].subImage.swapchain = m_Eyes[e].handle;
+			pv[e].subImage.imageRect.offset = { 0, 0 };
+			pv[e].subImage.imageRect.extent = { m_nWidth, m_nHeight };
+			pv[e].subImage.imageArrayIndex = 0;
+		}
+		XrCompositionLayerProjection pl{ XR_TYPE_COMPOSITION_LAYER_PROJECTION };
+		pl.space     = (m_GameSpace != XR_NULL_HANDLE) ? m_GameSpace : m_Space;
+		pl.viewCount = 2;
+		pl.views     = pv;
+		const XrCompositionLayerBaseHeader* pLayers[2] = { (const XrCompositionLayerBaseHeader*)&pl,
+															(const XrCompositionLayerBaseHeader*)&m_BarQuad };
+
+		XrFrameEndInfo fp{ XR_TYPE_FRAME_END_INFO };
+		fp.displayTime = m_FrameState.predictedDisplayTime;
+		fp.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+		fp.layerCount = bBook ? 0 : (bBar ? 2 : 1);
+		fp.layers = bBook ? nullptr : pLayers;
+		const double tp0 = HostLog::NowMs();
+		const XrResult rp = xrEndFrame(m_Session, &fp);
+		m_fLastEndCallMs = HostLog::NowMs() - tp0;
+		if (XR_FAILED(rp) && m_nEndMenuFail++ == 0)
+			Msg("ERROR: the runtime rejected the 3D menu panel (xrEndFrame %d)", (int)rp);
+		return;
+	}
 	if (bMenu && bHaveImage && m_bMenuAnchored && m_Eyes[0].submitted)
 	{
 		XrCompositionLayerQuad quad{ XR_TYPE_COMPOSITION_LAYER_QUAD };
@@ -1292,13 +1737,13 @@ void XrVr::EndFrame(bool bHaveImage, bool bMenu, bool bPauseQuad)
 		quad.size.width  = m_fMenuWidth;
 		quad.size.height = m_fMenuWidth * (float)m_nHeight / (float)m_nWidth;
 
-		const XrCompositionLayerBaseHeader* qLayers[1] =
-			{ (const XrCompositionLayerBaseHeader*)&quad };
+		const XrCompositionLayerBaseHeader* qLayers[2] =
+			{ (const XrCompositionLayerBaseHeader*)&quad, (const XrCompositionLayerBaseHeader*)&m_BarQuad };
 
 		XrFrameEndInfo fq{ XR_TYPE_FRAME_END_INFO };
 		fq.displayTime = m_FrameState.predictedDisplayTime;
 		fq.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-		fq.layerCount = bBook ? 0 : 1;
+		fq.layerCount = bBook ? 0 : (bBar ? 2 : 1);
 		fq.layers = bBook ? nullptr : qLayers;
 
 		// Quad layers are where runtimes differ most. VirtualDesktopXR rejects
@@ -1317,7 +1762,7 @@ void XrVr::EndFrame(bool bHaveImage, bool bMenu, bool bPauseQuad)
 
 	XrCompositionLayerProjectionView views[2]{};
 	XrCompositionLayerProjection layer{ XR_TYPE_COMPOSITION_LAYER_PROJECTION };
-	const XrCompositionLayerBaseHeader* layers[2] = { nullptr, nullptr };
+	const XrCompositionLayerBaseHeader* layers[3] = { nullptr, nullptr, nullptr };
 	uint32_t layerCount = 0;
 
 	const bool bBoth = bHaveImage && m_bViewsValid &&
@@ -1617,6 +2062,9 @@ void XrVr::EndFrame(bool bHaveImage, bool bMenu, bool bPauseQuad)
 		}
 	}
 
+	if (bBar && layerCount >= 1 && layerCount < 3)
+		layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&m_BarQuad;
+
 	XrFrameEndInfo fei{ XR_TYPE_FRAME_END_INFO };
 	fei.displayTime = m_FrameState.predictedDisplayTime;
 	fei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -1751,6 +2199,10 @@ bool XrVr::CreateActions()
 		{ &m_aShoulder,  "shoulder",  XR_ACTION_TYPE_BOOLEAN_INPUT },
 		{ &m_aView,      "view",      XR_ACTION_TYPE_BOOLEAN_INPUT },
 		{ &m_aPadMenu,   "padmenu",   XR_ACTION_TYPE_BOOLEAN_INPUT },
+		// Vive and Windows Mixed Reality trackpads: the click, and where on
+		// the pad it was, so the host can split it into face buttons.
+		{ &m_aPadClick,  "padclick",  XR_ACTION_TYPE_BOOLEAN_INPUT },
+		{ &m_aPadAxisY,  "padaxisy",  XR_ACTION_TYPE_FLOAT_INPUT   },
 		// Game Or Die Hands: the palm (grip pose) and the finger/thumb touch
 		// sensors the articulated hands pose from.
 		{ &m_aGripPose,     "palm",         XR_ACTION_TYPE_POSE_INPUT    },
@@ -1773,9 +2225,9 @@ bool XrVr::CreateActions()
 		}
 	}
 
-	// Quest 3 reports as the Oculus Touch profile. Only this one is suggested:
-	// binding profiles we cannot test would be guesses, and a wrong suggestion
-	// is accepted silently by the runtime and then simply never fires.
+	// Quest 3 reports as the Oculus Touch profile. Every other brand follows
+	// below on its own suggestion each (house standard 27), so one profile a
+	// runtime refuses never takes another down with it.
 	const XrActionSuggestedBinding binds[] = {
 		{ m_aAim,       Path(m_Instance, "/user/hand/left/input/aim/pose")        },
 		{ m_aAim,       Path(m_Instance, "/user/hand/right/input/aim/pose")       },
@@ -1843,6 +2295,163 @@ bool XrVr::CreateActions()
 		&& !SuggestFrameBindings(false, false) && !SuggestFrameBindings(true, false))
 		Msg("input: the runtime rejected the Steam Frame bindings both ways - SteamVR's own Touch remap applies");
 
+	// EVERY OTHER BRAND (house standard 27), each on its own call, with the
+	// same jobs on the nearest buttons each controller has. Rows every
+	// controller shares come first; the hands' rows (palm, touch sensors) are
+	// dropped on a refusal so the controls themselves survive.
+	const XrActionSuggestedBinding common[] = {
+		{ m_aAim,       Path(m_Instance, "/user/hand/left/input/aim/pose")        },
+		{ m_aAim,       Path(m_Instance, "/user/hand/right/input/aim/pose")       },
+		{ m_aTrigger,   Path(m_Instance, "/user/hand/left/input/trigger/value")   },
+		{ m_aTrigger,   Path(m_Instance, "/user/hand/right/input/trigger/value")  },
+		{ m_aHaptic,    Path(m_Instance, "/user/hand/left/output/haptic")         },
+		{ m_aHaptic,    Path(m_Instance, "/user/hand/right/output/haptic")        },
+	};
+	const XrActionSuggestedBinding sticks[] = {
+		{ m_aStickX,    Path(m_Instance, "/user/hand/left/input/thumbstick/x")      },
+		{ m_aStickX,    Path(m_Instance, "/user/hand/right/input/thumbstick/x")     },
+		{ m_aStickY,    Path(m_Instance, "/user/hand/left/input/thumbstick/y")      },
+		{ m_aStickY,    Path(m_Instance, "/user/hand/right/input/thumbstick/y")     },
+		{ m_aThumb,     Path(m_Instance, "/user/hand/left/input/thumbstick/click")  },
+		{ m_aThumb,     Path(m_Instance, "/user/hand/right/input/thumbstick/click") },
+	};
+	const XrActionSuggestedBinding palms[] = {
+		{ m_aGripPose,  Path(m_Instance, "/user/hand/left/input/grip/pose")  },
+		{ m_aGripPose,  Path(m_Instance, "/user/hand/right/input/grip/pose") },
+	};
+	auto Cat = [](std::vector<XrActionSuggestedBinding>& v, const XrActionSuggestedBinding* p, size_t n)
+	{ v.insert(v.end(), p, p + n); };
+	#define ROWS(a) a, sizeof(a) / sizeof(a[0])
+
+	// Touch Plus (Quest 3, Quest 3S) and Touch Pro: Touch's own layout.
+	{
+		const XrActionSuggestedBinding touchHands[] = {
+			{ m_aTriggerTouch, Path(m_Instance, "/user/hand/left/input/trigger/touch")      },
+			{ m_aTriggerTouch, Path(m_Instance, "/user/hand/right/input/trigger/touch")     },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/left/input/thumbstick/touch")   },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/left/input/thumbrest/touch")    },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/left/input/x/touch")            },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/left/input/y/touch")            },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/right/input/thumbstick/touch")  },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/right/input/thumbrest/touch")   },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/right/input/a/touch")           },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/right/input/b/touch")           },
+		};
+		std::vector<XrActionSuggestedBinding> hands(palms, palms + 2);
+		Cat(hands, ROWS(touchHands));
+		if (m_bHaveTouchPlusExt)
+			SuggestProfile("/interaction_profiles/meta/touch_controller_plus", "Touch Plus",
+				binds, sizeof(binds) / sizeof(binds[0]), hands.data(), hands.size());
+		if (m_bHaveTouchProExt)
+			SuggestProfile("/interaction_profiles/facebook/touch_controller_pro", "Touch Pro",
+				binds, sizeof(binds) / sizeof(binds[0]), hands.data(), hands.size());
+	}
+
+	// Valve Index: A and B on each hand and no menu button (the system button
+	// is SteamVR's). Left A is X, left B is Y, and HOLDING left B opens the
+	// menu (UpdateActions); the Controls page says so.
+	{
+		const XrActionSuggestedBinding idx[] = {
+			{ m_aGrip,      Path(m_Instance, "/user/hand/left/input/squeeze/value")  },
+			{ m_aGrip,      Path(m_Instance, "/user/hand/right/input/squeeze/value") },
+			{ m_aPrimary,   Path(m_Instance, "/user/hand/left/input/a/click")        },
+			{ m_aPrimary,   Path(m_Instance, "/user/hand/right/input/a/click")       },
+			{ m_aSecondary, Path(m_Instance, "/user/hand/left/input/b/click")        },
+			{ m_aSecondary, Path(m_Instance, "/user/hand/right/input/b/click")       },
+		};
+		const XrActionSuggestedBinding idxHands[] = {
+			{ m_aTriggerTouch, Path(m_Instance, "/user/hand/left/input/trigger/touch")     },
+			{ m_aTriggerTouch, Path(m_Instance, "/user/hand/right/input/trigger/touch")    },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/left/input/thumbstick/touch")  },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/left/input/trackpad/touch")    },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/left/input/a/touch")           },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/left/input/b/touch")           },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/right/input/thumbstick/touch") },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/right/input/trackpad/touch")   },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/right/input/a/touch")          },
+			{ m_aThumbTouch,   Path(m_Instance, "/user/hand/right/input/b/touch")          },
+		};
+		std::vector<XrActionSuggestedBinding> rows;
+		Cat(rows, ROWS(common)); Cat(rows, ROWS(sticks)); Cat(rows, ROWS(idx));
+		std::vector<XrActionSuggestedBinding> hands(palms, palms + 2);
+		Cat(hands, ROWS(idxHands));
+		SuggestProfile("/interaction_profiles/valve/index_controller", "Valve Index",
+			rows.data(), rows.size(), hands.data(), hands.size());
+	}
+
+	// HTC Vive wands: a trackpad is the stick, its click is split by where it
+	// is pressed (top = B/Y, bottom = A/X, middle = the stick click), the grip
+	// is a button, the left menu button is the menu and the right one is B.
+	{
+		const XrActionSuggestedBinding vive[] = {
+			{ m_aGrip,      Path(m_Instance, "/user/hand/left/input/squeeze/click")  },
+			{ m_aGrip,      Path(m_Instance, "/user/hand/right/input/squeeze/click") },
+			{ m_aStickX,    Path(m_Instance, "/user/hand/left/input/trackpad/x")     },
+			{ m_aStickX,    Path(m_Instance, "/user/hand/right/input/trackpad/x")    },
+			{ m_aStickY,    Path(m_Instance, "/user/hand/left/input/trackpad/y")     },
+			{ m_aStickY,    Path(m_Instance, "/user/hand/right/input/trackpad/y")    },
+			{ m_aPadAxisY,  Path(m_Instance, "/user/hand/left/input/trackpad/y")     },
+			{ m_aPadAxisY,  Path(m_Instance, "/user/hand/right/input/trackpad/y")    },
+			{ m_aPadClick,  Path(m_Instance, "/user/hand/left/input/trackpad/click") },
+			{ m_aPadClick,  Path(m_Instance, "/user/hand/right/input/trackpad/click")},
+			{ m_aMenu,      Path(m_Instance, "/user/hand/left/input/menu/click")     },
+			{ m_aSecondary, Path(m_Instance, "/user/hand/right/input/menu/click")    },
+		};
+		const XrActionSuggestedBinding viveHands[] = {
+			{ m_aThumbTouch, Path(m_Instance, "/user/hand/left/input/trackpad/touch")  },
+			{ m_aThumbTouch, Path(m_Instance, "/user/hand/right/input/trackpad/touch") },
+		};
+		std::vector<XrActionSuggestedBinding> rows;
+		Cat(rows, ROWS(common)); Cat(rows, ROWS(vive));
+		std::vector<XrActionSuggestedBinding> hands(palms, palms + 2);
+		Cat(hands, ROWS(viveHands));
+		SuggestProfile("/interaction_profiles/htc/vive_controller", "HTC Vive",
+			rows.data(), rows.size(), hands.data(), hands.size());
+	}
+
+	// Windows Mixed Reality: a stick AND a trackpad. The pad's click is split
+	// top = B/Y, bottom = A/X; the left menu button is the menu, the right B.
+	{
+		const XrActionSuggestedBinding wmr[] = {
+			{ m_aGrip,      Path(m_Instance, "/user/hand/left/input/squeeze/click")  },
+			{ m_aGrip,      Path(m_Instance, "/user/hand/right/input/squeeze/click") },
+			{ m_aPadAxisY,  Path(m_Instance, "/user/hand/left/input/trackpad/y")     },
+			{ m_aPadAxisY,  Path(m_Instance, "/user/hand/right/input/trackpad/y")    },
+			{ m_aPadClick,  Path(m_Instance, "/user/hand/left/input/trackpad/click") },
+			{ m_aPadClick,  Path(m_Instance, "/user/hand/right/input/trackpad/click")},
+			{ m_aMenu,      Path(m_Instance, "/user/hand/left/input/menu/click")     },
+			{ m_aSecondary, Path(m_Instance, "/user/hand/right/input/menu/click")    },
+		};
+		const XrActionSuggestedBinding wmrHands[] = {
+			{ m_aThumbTouch, Path(m_Instance, "/user/hand/left/input/trackpad/touch")  },
+			{ m_aThumbTouch, Path(m_Instance, "/user/hand/right/input/trackpad/touch") },
+		};
+		std::vector<XrActionSuggestedBinding> rows;
+		Cat(rows, ROWS(common)); Cat(rows, ROWS(sticks)); Cat(rows, ROWS(wmr));
+		std::vector<XrActionSuggestedBinding> hands(palms, palms + 2);
+		Cat(hands, ROWS(wmrHands));
+		SuggestProfile("/interaction_profiles/microsoft/motion_controller", "Windows Mixed Reality",
+			rows.data(), rows.size(), hands.data(), hands.size());
+	}
+
+	// The generic controller: select fires, the left menu button is the
+	// menu, the right one is A. Enough to play; nothing else to bind.
+	{
+		const XrActionSuggestedBinding simple[] = {
+			{ m_aAim,       Path(m_Instance, "/user/hand/left/input/aim/pose")      },
+			{ m_aAim,       Path(m_Instance, "/user/hand/right/input/aim/pose")     },
+			{ m_aTrigger,   Path(m_Instance, "/user/hand/left/input/select/click")  },
+			{ m_aTrigger,   Path(m_Instance, "/user/hand/right/input/select/click") },
+			{ m_aMenu,      Path(m_Instance, "/user/hand/left/input/menu/click")    },
+			{ m_aPrimary,   Path(m_Instance, "/user/hand/right/input/menu/click")   },
+			{ m_aHaptic,    Path(m_Instance, "/user/hand/left/output/haptic")       },
+			{ m_aHaptic,    Path(m_Instance, "/user/hand/right/output/haptic")      },
+		};
+		SuggestProfile("/interaction_profiles/khr/simple_controller", "simple controller",
+			ROWS(simple), ROWS(palms));
+	}
+	#undef ROWS
+
 	XrSessionActionSetsAttachInfo att{ XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO };
 	att.countActionSets = 1;
 	att.actionSets = &m_ActionSet;
@@ -1874,9 +2483,35 @@ bool XrVr::CreateActions()
 	}
 
 	m_bActionsReady = true;
-	Msg("input: Quest 3 controllers bound (aim pose, trigger, grip, A/B/X/Y,"
-		" stick click, stick X/Y)");
+	Msg("input: actions attached (Touch, Touch Plus/Pro, Index, Vive, WMR, simple, Frame suggested; "
+		"the bound profile is logged when the runtime picks one)");
 	return true;
+}
+
+// One profile's suggestion, with the hands' rows; on a refusal, again without
+// them. Logged either way, so a report names what a controller got.
+bool XrVr::SuggestProfile(const char* pszProfile, const char* pszName,
+	const XrActionSuggestedBinding* pRows, size_t nRows,
+	const XrActionSuggestedBinding* pHands, size_t nHands)
+{
+	std::vector<XrActionSuggestedBinding> all(pRows, pRows + nRows);
+	all.insert(all.end(), pHands, pHands + nHands);
+	XrInteractionProfileSuggestedBinding sug{ XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING };
+	sug.interactionProfile = Path(m_Instance, pszProfile);
+	sug.suggestedBindings = all.data();
+	sug.countSuggestedBindings = (uint32_t)all.size();
+	XrResult r = xrSuggestInteractionProfileBindings(m_Instance, &sug);
+	bool bHands = true;
+	if (XR_FAILED(r) && nHands)
+	{
+		bHands = false;
+		sug.suggestedBindings = pRows;
+		sug.countSuggestedBindings = (uint32_t)nRows;
+		r = xrSuggestInteractionProfileBindings(m_Instance, &sug);
+	}
+	Msg("input: %s bindings -> %s (%d)%s", pszName, XR_SUCCEEDED(r) ? "accepted" : "REJECTED", (int)r,
+		(XR_SUCCEEDED(r) && !bHands) ? " without the hands' palm/touch rows" : "");
+	return XR_SUCCEEDED(r);
 }
 
 bool XrVr::SuggestFrameBindings(bool bOldShoulderName, bool bHands)
@@ -1951,7 +2586,15 @@ void XrVr::NoteInteractionProfile()
 	if (st.interactionProfile != XR_NULL_PATH)
 		xrPathToString(m_Instance, st.interactionProfile, sizeof(sz), &n, sz);
 	m_bFrameProfile = (strstr(sz, "frame_controller") != nullptr);
-	Msg("input: right hand bound to %s%s", sz, m_bFrameProfile ? " - the Steam Frame layout is live" : "");
+	m_nProfile = m_bFrameProfile ? kProfFrame
+		: strstr(sz, "touch_controller")  ? kProfTouch
+		: strstr(sz, "index_controller")  ? kProfIndex
+		: strstr(sz, "vive_controller")   ? kProfVive
+		: strstr(sz, "motion_controller") ? kProfWmr
+		: strstr(sz, "simple_controller") ? kProfSimple : kProfNone;
+	Msg("input: right hand bound to %s%s%s%s", sz, m_bFrameProfile ? " - the Steam Frame layout is live" : "",
+		m_nProfile == kProfIndex ? " - hold left B for the menu" : "",
+		(m_nProfile == kProfVive || m_nProfile == kProfWmr) ? " - trackpad top = B/Y, bottom = A/X" : "");
 }
 
 void XrVr::Pulse(int nHand, float fAmp, float fMs)
@@ -2101,7 +2744,42 @@ void XrVr::UpdateActions()
 			}
 		}
 		if (m_bFrameProfile) hs.nButtons |= kBtnFrame;
+
+		// VIVE AND WMR: the trackpad's click by where it is pressed. Top third
+		// is B/Y, bottom third A/X; on a Vive the middle is the stick click
+		// (its pad IS the stick), on WMR the stick has its own click.
+		if (m_nProfile == kProfVive || m_nProfile == kProfWmr)
+		{
+			XrActionStateBoolean pc{ XR_TYPE_ACTION_STATE_BOOLEAN };
+			gi.action = m_aPadClick;
+			if (XR_SUCCEEDED(xrGetActionStateBoolean(m_Session, &gi, &pc)) && pc.isActive && pc.currentState)
+			{
+				float fY = 0.0f;
+				gi.action = m_aPadAxisY;
+				if (XR_SUCCEEDED(xrGetActionStateFloat(m_Session, &gi, &fs)) && fs.isActive) fY = fs.currentState;
+				if (fY > 0.33f)       hs.nButtons |= kBtnSecondary;
+				else if (fY < -0.33f) hs.nButtons |= kBtnPrimary;
+				else if (m_nProfile == kProfVive) hs.nButtons |= kBtnThumbClick;
+			}
+		}
+
+		// INDEX: no menu button, so holding the LEFT B for 0.6 s is the menu.
+		// B/Y itself still goes through at once; once the hold fires, B/Y is
+		// let go so it does not stay held under the menu.
+		if (m_nProfile == kProfIndex && h == 0)
+		{
+			const double fNow = HostLog::NowMs();
+			if (hs.nButtons & kBtnSecondary)
+			{
+				if (m_fHoldMs[h] < 0.0) { m_fHoldMs[h] = fNow; m_bHoldFired[h] = false; }
+				if (fNow - m_fHoldMs[h] >= 600.0) m_bHoldFired[h] = true;
+				if (m_bHoldFired[h]) hs.nButtons = (hs.nButtons & ~(uint32_t)kBtnSecondary) | kBtnMenu;
+			}
+			else { m_fHoldMs[h] = -1.0; m_bHoldFired[h] = false; }
+		}
 	}
+
+	ApplyFits();
 
 	if (!m_bLoggedHands && (m_Hands[0].bActive || m_Hands[1].bActive))
 	{
@@ -2165,6 +2843,10 @@ void XrVr::SetHeadLocked(bool b)
 
 void XrVr::Recenter()
 {
+	// A recenter puts moved panels back in front, the next time each shows.
+	if (m_bMenuMoved || m_bPauseMoved) Msg("recenter: moved panels go back in front");
+	m_bMenuMoved = m_bPauseMoved = false;
+	m_bMenuAnchored = false;
 	if (m_Session == XR_NULL_HANDLE || m_ViewSpace == XR_NULL_HANDLE || m_Space == XR_NULL_HANDLE) return;
 	// The head as the runtime sees it in LOCAL, at this frame's time.
 	XrSpaceLocation loc{ XR_TYPE_SPACE_LOCATION };
@@ -2175,8 +2857,26 @@ void XrVr::Recenter()
 		return;
 	}
 	const XrQuaternionf& q = loc.pose.orientation;
-	// Yaw about +Y, the same convention the game space's pose is built with.
-	const float fHeadYaw = atan2f(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.y * q.y + q.z * q.z));
+	// Yaw about +Y, the same convention the game space's pose is built with:
+	// THE HEADING OF THE FORWARD VECTOR'S HORIZONTAL PART (house rule 31), so a
+	// recenter taken looking down or with the head tilted still faces where the
+	// player faces. The old formula took 1 - 2(y^2 + z^2) for the cosine, which
+	// is right only with the head level: looking 40 degrees down while turned
+	// 30 it gave 24, and 70 down while turned 60 gave 31. Almost straight up or
+	// down the forward vector has no heading left, so the head's UP vector
+	// (which then points the way the face does, or opposite) gives it.
+	const float fwdX = -2.0f * (q.x * q.z + q.w * q.y);
+	const float fwdY =  2.0f * (q.w * q.x - q.y * q.z);
+	const float fwdZ = -(1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+	float fHeadYaw;
+	if (fwdX * fwdX + fwdZ * fwdZ > 0.04f)		// more than about 11 degrees off vertical
+		fHeadYaw = atan2f(-fwdX, -fwdZ);
+	else
+	{
+		const float upX = 2.0f * (q.x * q.y - q.w * q.z);
+		const float upZ = 2.0f * (q.y * q.z + q.w * q.x);
+		fHeadYaw = (fwdY < 0.0f) ? atan2f(-upX, -upZ) : atan2f(upX, upZ);
+	}
 	// The game space turns by (body yaw + recenter yaw); the head's yaw in it
 	// is its LOCAL yaw minus that. Zero it: the recenter yaw is whatever the
 	// body part does not already cover.
@@ -2326,6 +3026,15 @@ void XrVr::RequestRefreshRate(float fMaxHz)
 
 	Msg("display refresh: currently %.0f Hz, runtime offers %s Hz", fCurrent, szList);
 
+	// Kept for the refresh-rate row, lowest first.
+	m_nRates = 0;
+	for (uint32_t i = 0; i < n && m_nRates < 8; ++i)
+	{
+		int k = m_nRates++;
+		while (k > 0 && m_fRates[k - 1] > rates[i]) { m_fRates[k] = m_fRates[k - 1]; --k; }
+		m_fRates[k] = rates[i];
+	}
+
 	// Up to the game's rate, or DOWN to it: the game's time runs at 90 frames
 	// a second, and on a faster headset each of its frames shows for one
 	// refresh or two, unevenly, which judders.
@@ -2338,6 +3047,27 @@ void XrVr::RequestRefreshRate(float fMaxHz)
 	const XrResult r = pReq(m_Session, fBest);
 	if (XR_SUCCEEDED(r)) Msg("  requested %.0f Hz - granted", fBest);
 	else                 Msg("  requested %.0f Hz - REFUSED (%d), staying at %.0f", fBest, (int)r, fCurrent);
+}
+
+int XrVr::RefreshRates(float* pOut, int nMax) const
+{
+	int n = (m_nRates < nMax) ? m_nRates : nMax;
+	for (int i = 0; i < n; ++i) pOut[i] = m_fRates[i];
+	return n;
+}
+
+void XrVr::RequestNearestRate(float fHz)
+{
+	if (!m_bHaveRefreshExt || m_Session == XR_NULL_HANDLE || m_nRates <= 0) return;
+	PFN_xrRequestDisplayRefreshRateFB pReq = nullptr;
+	xrGetInstanceProcAddr(m_Instance, "xrRequestDisplayRefreshRateFB", (PFN_xrVoidFunction*)&pReq);
+	if (!pReq) return;
+	float fBest = m_fRates[0];
+	for (int i = 1; i < m_nRates; ++i)
+		if (fabsf(m_fRates[i] - fHz) < fabsf(fBest - fHz)) fBest = m_fRates[i];
+	const XrResult r = pReq(m_Session, fBest);
+	if (XR_SUCCEEDED(r)) Msg("display refresh: the game asked for %.0f Hz - requested %.0f Hz, granted", fHz, fBest);
+	else                 Msg("display refresh: the game asked for %.0f Hz - %.0f Hz REFUSED (%d)", fHz, fBest, (int)r);
 }
 
 void XrVr::Shutdown()

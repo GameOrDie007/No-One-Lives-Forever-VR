@@ -68,6 +68,10 @@ void VRB_PublishEyeTex(uint32_t nSerial, uint32_t nW, uint32_t nH,
 bool VRB_InMenu();
 // The headset refresh rate the host reports, Hz (0 when unknown or an older host).
 float VRB_DisplayHz();
+// The rate the game's refresh-rate row asked for (block v23), 0 when none.
+float VRB_RefreshWant();
+// The scope's picture for the observer view was published (block v23).
+void  VRB_PublishScopeSerial(uint32_t nSerial);
 // The head's yaw and pitch in degrees, as the host published them. False
 // when there is no live block. Used to world-lock the pause menu.
 bool VRB_HeadYawPitch(float* pYawDeg, float* pPitchDeg);

@@ -118,9 +118,11 @@ $Ship = @(
     # gloves are made from the game's files and never ship.
     @{ from = 'art\gdh\cate_hand_l.gdh'; to = 'game\gdh\cate_hand_l.gdh'; what = 'Cate''s left hand: mesh, skeleton, finger poses' },
     @{ from = 'art\gdh\cate_hand_r.gdh'; to = 'game\gdh\cate_hand_r.gdh'; what = 'Cate''s right hand' },
+    @{ from = 'art\gdh\nolf_grips.txt'; to = 'game\gdh\nolf_grips.txt'; what = 'her grip on each gun and the flashlight, shaped in the Hold Editor' },
     @{ from = 'art\gdh\cate_glove.tga';  to = 'game\gdh\cate_glove.tga';  what = 'our painted glove for her hands' },
     @{ from = 'art\gdh\glove_detail.tga'; to = 'game\gdh\glove_detail.tga'; what = 'the glove''s creases, laid over her outfits'' gloves at setup (from the CC0 base, ours)' },
     @{ from = 'host\gdh_setup.exe';      to = 'tools\gdh_setup.exe';      what = 'makes her outfits'' own gloves at setup, from the player''s own game files (Game Or Die Hands, ours)' },
+    @{ from = 'tools\crashtools\stackdump32.exe'; to = 'tools\crashtools\stackdump32.exe'; what = 'the freeze snapshot: when the game stops answering for 3 s, the VR host has it write where every thread is stuck into the log folder (ours)' },
     @{ from = 'game\SDL2.dll';         to = 'game\SDL2.dll';           what = 'SDL2 - the client DLL imports it and retail has none' },
     @{ from = 'game\DINPUT.dll';       to = 'game\DINPUT.dll';         what = 'the keyboard proxy - chat and console keys in VR' },
     @{ from = 'tools\play-vr.ps1';      to = 'tools\play-vr.ps1';       what = 'the launcher' },
@@ -160,7 +162,7 @@ $UninstallBat = @'
 @echo off
 rem No One Lives Forever VR Uninstall.  Removes everything Setup added: the VR
 rem files, the launchers, the desktop shortcut and the Steam library entry.
-rem Your saved games, settings and Game Manual notes are kept.  The game itself
+rem Your saved games, settings and Game Tome notes are kept.  The game itself
 rem is never touched.
 rem
 rem Tools and hubs: run tools\setup.ps1 -Uninstall -Quiet with PowerShell for
@@ -218,7 +220,7 @@ if ($missing.Count) {
 # of its own (the host points the OpenXR loader at it), and the book itself at
 # the top, where it can write the player's notes and keep them across updates.
 # Built in its own project and dropped into gametome\; without it the release
-# simply has no Game Manual row.
+# simply has no Game Tome row.
 $Book = Join-Path $Root 'gametome'
 if (Test-Path -LiteralPath (Join-Path $Book 'layer\GameTomeLayer.json')) {
     $hostBook = Join-Path $Stage 'host\GameTome'
@@ -233,9 +235,24 @@ if (Test-Path -LiteralPath (Join-Path $Book 'layer\GameTomeLayer.json')) {
         Copy-Item -LiteralPath (Join-Path $Book "tome\$d") -Destination $tome -Recurse -Force
     }
     $n = (Get-ChildItem -LiteralPath $tome -Recurse -File).Count
-    Write-Host ("  {0,-34} {1,10:N0} files   {2}" -f 'GameTome\', $n, 'the Game Manual book, and its layer in host\GameTome')
+    Write-Host ("  {0,-34} {1,10:N0} files   {2}" -f 'GameTome\', $n, 'the Game Tome book, and its layer in host\GameTome')
 } else {
-    Write-Host '  (no gametome\ folder: this release has no Game Manual book)' -ForegroundColor Yellow
+    Write-Host '  (no gametome\ folder: this release has no Game Tome book)' -ForegroundColor Yellow
+}
+# THE HOLODECK. The Game Or Die Features layer (closed, built in its own
+# project, 64-bit for the host) goes beside the host in features\; the host
+# points the OpenXR loader at it after the book's. Dropped into features\
+# here; without it the release simply has no Holodeck rows.
+$Feat = Join-Path $Root 'features'
+if (Test-Path -LiteralPath (Join-Path $Feat 'GameOrDieFeatures.json')) {
+    $hostFeat = Join-Path $Stage 'host\features'
+    [System.IO.Directory]::CreateDirectory($hostFeat) | Out-Null
+    foreach ($f in @('GameOrDieFeatures.dll', 'GameOrDieFeatures.json')) {
+        Copy-Item -LiteralPath (Join-Path $Feat $f) -Destination $hostFeat -Force
+    }
+    Write-Host ("  {0,-34} {1,10:N0} files   {2}" -f 'host\features\', 2, 'the Holodeck (Game Or Die Features layer)')
+} else {
+    Write-Host '  (no features\ folder: this release has no Holodeck)' -ForegroundColor Yellow
 }
 Set-Content -LiteralPath (Join-Path $Top 'Setup.bat') -Value $SetupBat -Encoding ASCII
 Set-Content -LiteralPath (Join-Path $Stage 'Uninstall.bat') -Value $UninstallBat -Encoding ASCII
@@ -248,7 +265,7 @@ if (-not $setupVer -or $setupVer.Matches[0].Groups[1].Value -ne $Version) {
     Remove-Item -Recurse -Force $StageRoot
     throw ("tools\setup.ps1 says version " + $(if ($setupVer) { $setupVer.Matches[0].Groups[1].Value } else { '(none)' }) + ", this release is " + $Version + ". Nothing was written.")
 }
-# The Steam library's cover: the box art from the Game Manual's front page,
+# The Steam library's cover: the box art from the Game Tome's front page,
 # cropped to the library's 2:3.
 $cover = Join-Path $Root 'gametome\tome\pages\manual-000.jpg'
 if (Test-Path -LiteralPath $cover) {

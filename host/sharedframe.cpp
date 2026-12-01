@@ -196,8 +196,60 @@ ID3D11Texture2D* SharedFrame::TryGetOverlay()
 	return (m_nOvlSerial != 0) ? m_pOvlCopy : nullptr;
 }
 
+ID3D11Texture2D* SharedFrame::TryGetScope(DWORD dwNowTick)
+{
+	if (!m_pBlock || !m_pDevice || m_pBlock->nVersion < 23) return nullptr;
+	const uint32_t nNow = m_pBlock->nScopeTexSerial;
+	if (nNow == 0) return nullptr;
+	// Made by the renderer on first use, so opened here when it first moves -
+	// and tried at most twice a second if it will not open.
+	if (!m_pScope && dwNowTick - m_dwScopeTry > 500)
+	{
+		m_dwScopeTry = dwNowTick;
+		ID3D11Device1* pD1 = nullptr;
+		if (SUCCEEDED(m_pDevice->QueryInterface(__uuidof(ID3D11Device1), (void**)&pD1)) && pD1)
+		{
+			HRESULT ho = pD1->OpenSharedResourceByName(VRSHARED_SCOPETEX_NAME, DXGI_SHARED_RESOURCE_READ,
+													   __uuidof(ID3D11Texture2D), (void**)&m_pScope);
+			pD1->Release();
+			if (SUCCEEDED(ho) && m_pScope)
+			{
+				D3D11_TEXTURE2D_DESC od{};
+				m_pScope->GetDesc(&od);
+				od.MiscFlags = 0; od.Usage = D3D11_USAGE_DEFAULT;
+				od.BindFlags = D3D11_BIND_SHADER_RESOURCE; od.CPUAccessFlags = 0;
+				if (FAILED(m_pScope->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&m_pScopeMutex))
+					|| FAILED(m_pDevice->CreateTexture2D(&od, nullptr, &m_pScopeCopy)))
+				{
+					if (m_pScopeMutex) { m_pScopeMutex->Release(); m_pScopeMutex = nullptr; }
+					m_pScope->Release(); m_pScope = nullptr;
+					m_pfnLog("shared frame: the scope picture opened but could not be copied");
+				}
+				else m_pfnLog("shared frame: scope picture %ux%u open, for the observer view", od.Width, od.Height);
+			}
+			else m_pScope = nullptr;
+		}
+	}
+	if (!m_pScope || !m_pScopeMutex || !m_pScopeCopy) return nullptr;
+	if (nNow != m_nScopeSerial)
+	{
+		if (m_pScopeMutex->AcquireSync(0, 2) == S_OK)
+		{
+			m_pContext->CopyResource(m_pScopeCopy, m_pScope);
+			m_pScopeMutex->ReleaseSync(0);
+			m_nScopeSerial = nNow;
+			m_dwScopeNew = dwNowTick;
+		}
+	}
+	return (dwNowTick - m_dwScopeNew < 150) ? m_pScopeCopy : nullptr;
+}
+
 void SharedFrame::Stop()
 {
+	if (m_pScopeCopy)  { m_pScopeCopy->Release();  m_pScopeCopy = nullptr; }
+	if (m_pScopeMutex) { m_pScopeMutex->Release(); m_pScopeMutex = nullptr; }
+	if (m_pScope)      { m_pScope->Release();      m_pScope = nullptr; }
+	m_nScopeSerial = 0; m_dwScopeNew = 0; m_dwScopeTry = 0;
 	if (m_pOvlCopy)  { m_pOvlCopy->Release();  m_pOvlCopy = nullptr; }
 	if (m_pOvlMutex) { m_pOvlMutex->Release(); m_pOvlMutex = nullptr; }
 	if (m_pOvl)      { m_pOvl->Release();      m_pOvl = nullptr; }

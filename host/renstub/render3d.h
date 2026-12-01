@@ -272,6 +272,8 @@ void R3D_SetSkyParallax(int b);
 void R3D_SetMipOffsetUV(int b);
 void R3D_SetMipOffsetSky(int b);
 void R3D_SetWorldCull(int b);
+void R3D_SetTableCull(int b);
+void R3D_SetTableCullCycle(int n);
 void R3D_SetCullFromEye(int b);
 void R3D_SetBatchWatch(const char* s);
 void R3D_SetModelWatch(const char* s);
@@ -540,6 +542,14 @@ void R3D_SetMulBlend(int b);
 // is up: draw the interface scene from the interface camera and leave the
 // world out, as retail does. 0 for the pause family, which keeps the world.
 void R3D_SetInterfaceOnly(int b);
+// The Holodeck (the Game Or Die Features layer's room) is showing: clear the
+// eyes to transparent and draw only the hands and the view weapon, solid.
+void R3D_SetHolodeck(int b);
+void R3D_SetTable(int bOn, const float* pX16, int nPins, const float* pPins, float fNear);
+int  R3D_WorldBox(float* p6);
+void R3D_SetTableMarks(int nSegs, const float* pSegs);
+void R3D_SetTableCut(int bOn, float fY);
+void R3D_SetTableCutAllow(int b);
 // Graded-alpha model skins (rotor blur, windscreens) drawn alpha-blended in
 // the last pass. +StubModelGlass 0 draws them opaque, as before 13 September.
 void R3D_SetModelGlass(int b);

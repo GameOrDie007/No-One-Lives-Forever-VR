@@ -84,6 +84,11 @@ public:
 	// runtime does not support XR_FB_display_refresh_rate.
 	void	RequestRefreshRate(float fMaxHz);
 
+	// THE REFRESH-RATE ROW: the rates on offer, lowest first (filled by the
+	// first RequestRefreshRate), and a request for the one nearest fHz.
+	int		RefreshRates(float* pOut, int nMax) const;
+	void	RequestNearestRate(float fHz);
+
 	// --- motion controllers ------------------------------------------------
 	//
 	// Created after the session. Aim pose rather than grip pose: OpenXR's aim
@@ -214,6 +219,9 @@ public:
 	// Writes the next submitted eye images to BMP. What the runtime actually
 	// receives, rather than what we believe we sent.
 	void	RequestDump() { m_nDumpPending = 2; ++m_nDumpIndex; }
+
+	// Photo mode: the next left-eye image goes to Screenshots\ for the player.
+	void	RequestPhoto() { m_bPhotoPending = true; }
 	double	LastEndCallMs() const { return m_fLastEndCallMs; }
 
 	// 0 = declare the symmetric frustum the game rendered and submit the whole
@@ -255,6 +263,14 @@ public:
 	// wherever they are sitting or standing. ConsumeSpaceChanged reports a
 	// recenter the RUNTIME did (the headset's own gesture), once.
 	void	Recenter();
+
+	// GRAB A PANEL TO MOVE IT. The host's grab code sets the menu or pause
+	// panel's pose while a hand holds its bar; once moved, a panel stays where
+	// it was put for the session (opening a menu again does not re-place it)
+	// until a recenter. SubmitBar draws the bar under the panel this frame.
+	void	SetMenuPose(const XrPosef& p)	{ m_MenuPose = p; m_bMenuAnchored = true; m_bMenuMoved = true; }
+	void	SetPausePose(const XrPosef& p)	{ m_PausePose = p; m_bPauseAnchored = true; m_bPauseMoved = true; }
+	void	SubmitBar(ID3D11DeviceContext* pCtx, const XrPosef& pose, float fW, float fH, bool bHot);
 	bool	ConsumeSpaceChanged();
 	bool	HeadLocked() const { return m_bHeadLockWanted && m_bHeadLockOk; }
 
@@ -305,6 +321,10 @@ public:
 	}
 
 	void	SetAntiAlias(bool b) { m_bAntiAlias = b; }
+	// Menus drawn by us into each eye as a world-locked panel (a projection
+	// layer), each eye from its own half, so the main menu's depth survives.
+	// Off: the old quad layer, which shows the left half to both eyes.
+	void	SetPanelStereo(bool b) { m_bPanelStereo = b; }
 
 	// Size the swapchains to what the runtime asks for and enlarge into them
 	// with Catmull-Rom, instead of handing over a small image for the runtime
@@ -324,6 +344,10 @@ public:
 	// the player's hand. True while it is open, read from the layer's signal
 	// block; the menu quads stay out of the frame while it is.
 	bool	BookShowing();
+	// THE HOLODECK (house standard 26): the Game Or Die Features layer's room
+	// is showing. The game's panels step aside and only the hands and the gun
+	// are drawn, the room behind them.
+	bool	RoomShowing();
 
 private:
 	struct EyeChain
@@ -332,6 +356,7 @@ private:
 		std::vector<XrSwapchainImageD3D11KHR>	images;
 		uint32_t						acquired = 0;
 		bool							submitted = false;
+		bool							panel3D   = false;	// this image is the menu panel drawn in 3D
 	};
 
 	XrInstance		m_Instance	= XR_NULL_HANDLE;
@@ -366,6 +391,10 @@ private:
 	int				m_nOvlW = 0, m_nOvlH = 0;	// its swapchain size
 	XrPosef			m_PausePose{};
 	bool			m_bPauseAnchored = false;
+	bool			m_bPauseMoved = false;	// the player put it somewhere (SetPausePose)
+	bool			m_bMenuMoved = false;	// likewise the menu panel (SetMenuPose)
+	EyeChain		m_Bar;					// the grab bar under a panel, a small solid card
+	XrCompositionLayerQuad	m_BarQuad{ XR_TYPE_COMPOSITION_LAYER_QUAD };
 	bool			m_bLoggedPauseQuad = false;
 
 	// The book's layer: enabled at instance creation when its folder ships
@@ -375,6 +404,17 @@ private:
 	const volatile long* m_pBook = nullptr;		// the block, read-only
 	double			m_fBookTryMs = -1.0e9;
 	bool			m_bBookWas = false;
+	// The Features layer (the Holodeck): enabled beside the book when its
+	// folder ships, and its block (gof_signal.h), opened once the layer makes
+	// it. The host writes the game's name, where the fits are kept and where
+	// shots leave each gun; it reads the fits and applies them to the hands.
+	bool			m_bFeatLayer = false;
+	HANDLE			m_hFeatMap = nullptr;
+	struct gof_signal* m_pFeat = nullptr;
+	double			m_fFeatTryMs = -1.0e9;
+	long			m_nRoomWas = 0;
+	struct gof_signal* Features();
+	void			ApplyFits();
 	XrView			m_Views[2]{};
 
 	// The same two eyes located against the HEAD rather than the world: what
@@ -395,8 +435,19 @@ private:
 	bool			m_bRunning	= false;
 	bool			m_bViewsValid = false;
 	bool			m_bHaveRefreshExt = false;
+	float			m_fRates[8] = { 0 };	// the runtime's rates, lowest first
+	int				m_nRates = 0;
 	bool			m_bHaveFrameExt = false;	// XR_VALVE_frame_controller_interaction listed
 	bool			m_bFrameProfile = false;	// and it is the profile the runtime bound
+	// EVERY CONTROLLER BRAND (house standard 27). The two Meta extension
+	// profiles are suggested only when the runtime lists them; the bound
+	// profile decides the Index long press and the trackpad split.
+	bool			m_bHaveTouchPlusExt = false;	// XR_META_touch_controller_plus
+	bool			m_bHaveTouchProExt  = false;	// XR_FB_touch_controller_pro
+	enum { kProfNone, kProfTouch, kProfIndex, kProfVive, kProfWmr, kProfFrame, kProfSimple };
+	int				m_nProfile = kProfNone;
+	double			m_fHoldMs[2] = { -1.0, -1.0 };	// Index: when the left B went down
+	bool			m_bHoldFired[2] = { false, false };
 	int				m_nFail = 0;
 	bool			m_bLoggedEyeFov = false;
 
@@ -413,6 +464,12 @@ private:
 	XrAction		m_aDpadLeft = XR_NULL_HANDLE, m_aDpadRight = XR_NULL_HANDLE;
 	XrAction		m_aShoulder = XR_NULL_HANDLE, m_aView = XR_NULL_HANDLE;
 	XrAction		m_aPadMenu = XR_NULL_HANDLE;
+	// Vive and Windows Mixed Reality: the trackpad's click and its up/down,
+	// split by the host into the face buttons those controllers lack.
+	XrAction		m_aPadClick = XR_NULL_HANDLE, m_aPadAxisY = XR_NULL_HANDLE;
+	bool			SuggestProfile(const char* pszProfile, const char* pszName,
+						const XrActionSuggestedBinding* pRows, size_t nRows,
+						const XrActionSuggestedBinding* pHands, size_t nHands);
 	// Game Or Die Hands: the palm and the touch sensors.
 	XrAction		m_aGripPose = XR_NULL_HANDLE;
 	XrAction		m_aTriggerTouch = XR_NULL_HANDLE, m_aThumbTouch = XR_NULL_HANDLE;
@@ -454,6 +511,7 @@ private:
 	float				m_fFovYScale = 1.0f;
 	bool				m_bLoggedSubRect = false;
 	int					m_nDumpPending = 0;
+	bool				m_bPhotoPending = false;
 	double				m_fLastEndCallMs = 0.0;	// the last xrEndFrame call alone, wall time
 	int					m_nDumpIndex = 0;		// suffix, so a second dump keeps the first
 	int					m_nProjMode = 0;
@@ -470,6 +528,10 @@ private:
 	bool					m_bUpscale  = true;		// swapchains at runtime size
 	ID3D11SamplerState*		m_pSampler  = nullptr;
 	ID3D11Buffer*			m_pCB       = nullptr;
+	ID3D11VertexShader*		m_pVSPanel  = nullptr;	// the menu panel's four corners, per eye
+	ID3D11Buffer*			m_pCBPanel  = nullptr;
+	bool					m_bPanelStereo = true;
+	bool					m_bLoggedPanel3D[2] = { false, false };
 	ID3D11Texture2D*		m_pStage    = nullptr;	// shader-readable copy of the capture
 	int						m_nStageW   = 0;
 	int						m_nStageH   = 0;

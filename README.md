@@ -62,7 +62,7 @@ onto it at once, and it builds the game from the discs. A `.zip` of an
 installed folder works too.
 
 **Updating to a new version:** run the installer, or the new version's `Setup.bat`. It updates
-the `VR` folder and keeps your saves, settings and Game Manual notes. Coming
+the `VR` folder and keeps your saves, settings and Game Tome notes. Coming
 from 1.2 or earlier (which ran from the folder you unzipped), drag that old
 version's `game` folder onto the new `Setup.bat`, and your saves and settings
 come with it.
@@ -98,7 +98,7 @@ Right hand aims and fires; the gun sits where your controller is.
 | menu button (left) | the menu |
 | right stick up | next ammo type, and a gadget's second mode |
 | hold left stick click | the mission objectives |
-| left stick click, in the menu | photo mode: hides the menu so you can look around the paused world and take your own screenshot; click again to bring it back |
+| left stick click, in the menu | photo mode: hides the menu so you can look around the paused world; a trigger saves a picture to the Screenshots folder; click again to bring the menu back |
 | hold the Meta button | recenter (also VR Options > Recenter) |
 
 **On the Steam Frame** the left controller has a D-pad instead of X and Y, so
@@ -159,6 +159,18 @@ way.
 | both grips, then turn your hands | steer with the handlebars, like a real bike |
 | A (right) | wheelie (motorcycle only), one per press |
 
+## Multiplayer
+
+**Multiplayer > Game Or Die Server** joins my server, which always has a
+deathmatch running with bots, so there is someone to fight whenever you join.
+**Player Customization** sets your name, your character and your team.
+
+When you die, you see the whole match as a model on a table in front of you,
+with a pin for every player. Look at a pin to see who it is, and press A to
+ride along with that player; A or B brings you back. The same table shows behind the menu
+while the match keeps running. Kills, sprees and your record and rank are
+called out and kept in the Game Tome's diary.
+
 ## Options
 
 **Options** in the headset is short: VR Options first, then Game,
@@ -171,7 +183,7 @@ want to play. Physical draws from holsters on your body, reloads by hand,
 swings to punch, crouches when you crouch, and shows a wrist display and
 the ammo on the gun; Buttons keeps everything on the controller buttons. Change it any time on VR Options > Physical Play.
 
-**Game Manual.** The pause menu's Game Manual row opens the manual as a book
+**Game Tome.** The pause menu's Game Tome row opens the manual as a book
 in your off hand: turn pages with your main hand, write notes with it, and
 close it with B, Y or Menu. Your notes are kept in the `GameTome` folder, and
 Setup brings them over when you update.
@@ -258,16 +270,18 @@ and SteamVR headsets such as the Steam Frame.
 - The game has not been played end to end in VR. Individual missions have.
 - The controls are mapped for Meta Quest (Touch) controllers, which is what
   Virtual Desktop, Meta Quest Link and SteamVR-with-a-Quest all present, and
-  for the Steam Frame's own controllers. Other controllers under SteamVR have no
-  mapping of ours; SteamVR's own Controller Bindings screen can map them,
-  untested.
+  for the Steam Frame's own controllers. Valve Index, HTC Vive and Windows
+  Mixed Reality controllers have their own mapping too (on the Index, hold
+  left B for the menu; on the Vive and WMR the top and bottom of the pad are
+  the face buttons). Those three have not been tried in a headset.
 - In Mastermind's fifth scene, two mirrors facing each other show each other
   as plain glass.
 - Dialogue text could be larger; it is limited by the font sheet.
 - Some lamps in dark interiors read dimmer than they should. This may already
   be fixed: several lighting settings were among the ones setup switches on
   (see below), and it has not been re-checked since.
-- Multiplayer is untested and not a goal.
+- Multiplayer has been played on the Game Or Die server with bots (see
+  Multiplayer below). Joining other servers and hosting are not on the menu.
 
 **Setup switches on features the game leaves off.** NOLF reads its options
 through console variables, and one that does not exist reads as zero, so an

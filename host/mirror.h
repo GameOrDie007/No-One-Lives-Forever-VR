@@ -43,6 +43,10 @@ public:
 	// up, pass the overlay here (premultiplied alpha, one eye in size) and
 	// Present blends it over the same crop of the eye; pass null when it goes.
 	void	SetPauseOverlay(ID3D11Texture2D* pOvl) { m_Ovl.copy_from(pOvl); }
+	// THE SCOPE ON THE DESKTOP: the scope's picture while it is at the eye, or
+	// null. The view cross-fades to it and back over 0.2 s; the last picture is
+	// kept for the fade out.
+	void	SetScope(ID3D11Texture2D* pScope) { if (pScope) m_Scope.copy_from(pScope); m_bScopeOn = (pScope != nullptr); }
 
 	// THE SPECTATOR VIEW - a Game Or Die feature for every port. The raw eye
 	// shakes with every small movement of the head, which is unwatchable on a
@@ -123,6 +127,14 @@ private:
 	winrt::com_ptr<ID3D11Buffer>			m_pOvlCB;
 	bool									m_bOvlTried = false;
 	bool									m_bOvlSaid = false;
+	// The scope (see SetScope).
+	bool	DrawScope(ID3D11DeviceContext* pCtx, ID3D11Texture2D* pBack, int nDstX, int nDstY, int nDstW, int nDstH, float fFade);
+	winrt::com_ptr<ID3D11Texture2D>			m_Scope;
+	winrt::com_ptr<ID3D11PixelShader>		m_pScopePS;
+	bool									m_bScopeOn = false;
+	float									m_fScopeFade = 0.0f;
+	double									m_tScopeLast = 0.0;
+	bool									m_bScopeSaid = false;
 
 	// The spectator view (see SetSpectator).
 	bool	DrawSpectator(ID3D11DeviceContext* pCtx, ID3D11Texture2D* pBack, ID3D11Texture2D* pSrc,

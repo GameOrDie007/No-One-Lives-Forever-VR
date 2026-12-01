@@ -2929,6 +2929,7 @@ namespace
 	// the +right side of the pair IS the right eye, whatever order the
 	// client chose to draw them in - there is nothing to agree about.
 	int      g_nEyeOfScene0 = -1;
+	bool     g_bNoteInterface = false;	// the scene being noted is the interface's
 
 	// The camera's right vector out of the scene description's quaternion. Same
 	// convention as render3d.cpp's QuatBasis, which draws a correct world with
@@ -2962,7 +2963,9 @@ namespace
 			if (f < 0.0f) ++g_nPairsRight;
 			// Scene 0 is the right eye when scene 1 sits to its LEFT.
 			// OpenXR numbers the left eye 0.
-			if (g_nEyeOfScene0 < 0 && (f > 0.01f || f < -0.01f))
+			// ONLY A WORLD PAIR. The main menu's two scenes are apart too now, for
+			// Cate, and they run left half first where the world runs right first.
+			if (g_nEyeOfScene0 < 0 && !g_bNoteInterface && (f > 0.01f || f < -0.01f))
 			{
 				g_nEyeOfScene0 = (f < 0.0f) ? 1 : 0;
 				Log("  EYE: latched - the first world scene of a frame is the"
@@ -3211,6 +3214,7 @@ static int   __cdecl s_RenderScene(void* pScene)
 		// +StubDrawInterface 0 to go back to a black menu.
 		if (sd[0] == 1 || (g_bDrawInterface && sd[0] == 2))
 		{
+			g_bNoteInterface = (sd[0] == 2);
 			NoteWorldScene(&((const float*)pScene)[48],
 						   &((const float*)pScene)[51]);
 			// Built here rather than in RebindLightmaps. That call runs before
@@ -3679,7 +3683,7 @@ static void  __cdecl s_SwapBuffers(uint32_t)      { SLOT(20);
 		// is higher. The game measures its own frame time, so its speed holds
 		// (measured: 144 frames a second, animation and weapons at real speed).
 		long nMaxFps = g_nMaxFps;
-		if (g_bMatchRefresh && nMaxFps > 0)
+		if ((g_bMatchRefresh || VRB_RefreshWant() > 95.0f) && nMaxFps > 0)
 		{
 			const float fHz = VRB_DisplayHz();
 			// Not above ~110: the engine's game step floors near 9 ms, so a faster
@@ -3960,9 +3964,15 @@ struct BlitRequestPeek { void* pSurface; };
 // world is being drawn. The client is the only side that knows, and it is one
 // call rather than a field in the shared block, because the host has no use
 // for it and the block is shared with a separate process.
+extern "C" __declspec(dllexport) void __cdecl R3D_PublishMenuEye(float fNdc)
+{
+	R2D_SetMenuParallax(fNdc);
+}
+
 extern "C" __declspec(dllexport) void __cdecl R3D_PublishFolder2D(int bFolder)
 {
 	RenderGuard _renderGuard;
+	if (bFolder == 999) R2D_SetMenuParallax(0.0f);	// the loading card is not the main menu
 	// A FOLDER CHANGE FREES THE OLD FOLDER'S TEXTURES. That is the other
 	// moment an address stops meaning what it meant, so it opens the same
 	// verify window a world load does.
@@ -3992,6 +4002,45 @@ extern "C" __declspec(dllexport) void __cdecl R3D_PublishInterfaceOnly(int bOnly
 {
 	RenderGuard _renderGuard;
 	R3D_SetInterfaceOnly(bOnly);
+}
+
+// The Holodeck is showing (the client reads the Features layer's block).
+extern "C" __declspec(dllexport) void __cdecl R3D_PublishHolodeck(int bOn)
+{
+	RenderGuard _renderGuard;
+	R3D_SetHolodeck(bOn);
+}
+
+// The match on a table (multiplayer, while dead): the world-to-world matrix,
+// the pins (7 floats each) and the near plane in world units. bOn 0 puts the
+// world back at life size.
+extern "C" __declspec(dllexport) void __cdecl R3D_PublishTable(int bOn, const float* pX16, int nPins, const float* pPins, float fNear)
+{
+	RenderGuard _renderGuard;
+	R3D_SetTable(bOn, pX16, nPins, pPins, fNear);
+}
+
+// The table's marks: kill lines and where players fell, 10 floats each
+// (x0 y0 z0, x1 y1 z1, r g b, width in world units).
+extern "C" __declspec(dllexport) void __cdecl R3D_PublishTableMarks(int nSegs, const float* pSegs)
+{
+	RenderGuard _renderGuard;
+	R3D_SetTableMarks(nSegs, pSegs);
+}
+
+// The table's cut (world units): the map above it is not drawn, so the
+// roofs come off. bOn 0, no cut.
+extern "C" __declspec(dllexport) void __cdecl R3D_PublishTableCut(int bOn, float fY)
+{
+	RenderGuard _renderGuard;
+	R3D_SetTableCut(bOn, fY);
+}
+
+// The level's extents (the world BSP, not the sky): min xyz, max xyz.
+extern "C" __declspec(dllexport) int __cdecl R3D_GetWorldBox(float* p6)
+{
+	RenderGuard _renderGuard;
+	return R3D_WorldBox(p6);
 }
 
 static void __cdecl s_BlitToScreen(void* pReq)
@@ -6207,6 +6256,9 @@ BOOL APIENTRY DllMain(HMODULE hSelf, DWORD nReason, LPVOID)
 		R3D_SetMipOffsetUV(CmdLineInt("StubMipOffsetUV", 1));
 		R3D_SetMipOffsetSky(CmdLineInt("StubMipOffsetSky", 0));
 		R3D_SetWorldCull(CmdLineInt("StubWorldCull", 2));
+		R3D_SetTableCull(CmdLineInt("StubTableCull", 0));
+		R3D_SetTableCutAllow(CmdLineInt("StubTableCut", 1));
+		R3D_SetTableCullCycle(CmdLineInt("StubTableCullCycle", 0));
 		R3D_SetCullFromEye(CmdLineInt("StubCullFromEye", 1));
 		{ char szBW[64] = ""; CmdLineStr("StubBatchWatch", szBW, sizeof szBW); R3D_SetBatchWatch(szBW); }
 		{ char szMW[64] = ""; CmdLineStr("StubModelWatch", szMW, sizeof szMW); R3D_SetModelWatch(szMW); }

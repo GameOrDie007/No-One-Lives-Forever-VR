@@ -217,6 +217,20 @@ float VRB_DisplayHz()
 	return ((const VRSharedState*)g_pBlock)->fDisplayHz;
 }
 
+void VRB_PublishScopeSerial(uint32_t nSerial)
+{
+	if (!VRB_Live() || g_nMapped < offsetof(VRSharedState, nScopeTexSerial) + sizeof(uint32_t)) return;
+	VRSharedState* pS = (VRSharedState*)g_pBlock;
+	if (pS->nVersion >= 23) pS->nScopeTexSerial = nSerial;
+}
+
+float VRB_RefreshWant()
+{
+	if (!VRB_Live() || g_nMapped < offsetof(VRSharedState, fRefreshWant) + sizeof(float)) return 0.0f;
+	const VRSharedState* pS = (const VRSharedState*)g_pBlock;
+	return (pS->nVersion >= 23) ? pS->fRefreshWant : 0.0f;
+}
+
 bool VRB_InMenu()
 {
 	if (!VRB_Live()) return false;

@@ -71,6 +71,9 @@ public:
 	int  OverlayW() const { return (int)m_nOvlW; }
 	int  OverlayH() const { return (int)m_nOvlH; }
 	bool HasOverlay() const { return m_pOvl != nullptr; }
+	// THE SCOPE ON THE DESKTOP: the latest copy of the scope's picture while
+	// the renderer keeps publishing it (serial moved within 150 ms), else null.
+	ID3D11Texture2D* TryGetScope(DWORD dwNowTick);
 
 	// The renderer has stopped publishing - it went away, or the level is
 	// reloading. The caller should fall back rather than submit a stale image.
@@ -108,6 +111,11 @@ private:
 	IDXGIKeyedMutex* m_pOvlMutex = nullptr;
 	ID3D11Texture2D* m_pOvlCopy  = nullptr;
 	uint32_t m_nOvlW = 0, m_nOvlH = 0, m_nOvlSerial = 0;
+	ID3D11Texture2D* m_pScope      = nullptr;
+	IDXGIKeyedMutex* m_pScopeMutex = nullptr;
+	ID3D11Texture2D* m_pScopeCopy  = nullptr;
+	uint32_t m_nScopeSerial = 0;
+	DWORD    m_dwScopeNew = 0, m_dwScopeTry = 0;
 	DWORD    m_dwLastNew   = 0;
 	bool     m_bRestarted  = false;
 	void   (*m_pfnLog)(const char*, ...) = nullptr;

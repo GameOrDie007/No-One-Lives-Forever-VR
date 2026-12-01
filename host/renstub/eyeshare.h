@@ -39,6 +39,9 @@ void ES_Publish(ID3D11Texture2D* pBackBuffer);
 // beside the eye texture; published when the renderer drew into it.
 void ES_PublishOverlay(ID3D11Texture2D* pTex);
 uint32_t ES_OverlaySerial();
+// The scope's picture, for the observer view: copied into a shared texture
+// (made on first use). Returns the new serial, 0 when nothing was published.
+uint32_t ES_PublishScope(ID3D11Texture2D* pTex);
 bool ES_OverlaySize(uint32_t* pnW, uint32_t* pnH);
 
 // For the periodic report: publishes, and how many were dropped because the

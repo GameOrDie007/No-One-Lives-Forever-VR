@@ -12,12 +12,20 @@ EXPORTS
     R3D_PublishLightAdd
     R3D_PublishFolder2D
     R3D_PublishInterfaceOnly
+    R3D_PublishHolodeck
+    R3D_PublishTable
+    R3D_PublishTableMarks
+    R3D_PublishTableCut
+    R3D_GetWorldBox
+    R3D_PublishMenuEye
     R3D_RayCast
     R3D_PublishPrims
     R3D_PublishHands
 R3D_PublishScope
+R3D_SetScopeObserver
     R3D_PublishLights
     R3D_PublishLightScale
     R3D_PublishObjectSkins
     R3D_ForgetObject
     R2D_PointerToCanvas
+    R2D_SetHudFollow

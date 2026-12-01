@@ -272,9 +272,13 @@ bool Dtx_Describe(const uint8_t* pFile, uint32_t nSize, DtxInfo* pOut)
 	if (nResType != 0 || nVersion != -5) return false;
 	if (!w || !h || w > 8192 || h > 8192) return false;
 	{
+		// The compressed formats too. They were left out on the byte's name
+		// ("non-S3TC mipmap offset"), but a polygon's texel coordinates can not
+		// depend on whether the card decompresses: the paintings (OBJ0248 on,
+		// DXT1, 256x256, offset 1) showed their bottom-right quarter at twice
+		// the size on every wall, as the uncompressed GSIGN009 did before.
 		const uint32_t nOff = pFile[0x18 + 3];
-		const bool bS3tc = (nFormat == 4 || nFormat == 5 || nFormat == 6);
-		pOut->nUVShift = (!bS3tc && nOff > 0 && nOff < 4 && (w >> nOff) && (h >> nOff)) ? nOff : 0;
+		pOut->nUVShift = (nOff > 0 && nOff < 4 && (w >> nOff) && (h >> nOff)) ? nOff : 0;
 	}
 	if (!nMips || nMips > 16) return false;
 	// ONE FILE MOUNTED HAS A SECTION, and this line used to say none did.

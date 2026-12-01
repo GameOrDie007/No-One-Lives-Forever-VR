@@ -33,7 +33,8 @@ import sys
 import time
 
 NAME = "Local\\NOLFVR_SharedState"
-SIZE = 480      # v22: the menu pointer (nPointer[2], fPointer[2][2]) appended
+SIZE = 8192     # v23: the refresh-rate row and the scope serial appended; mapped generously so a newer block never outgrows it
+                # v22: the menu pointer (nPointer[2], fPointer[2][2]) appended
                 # v20: the palm (grip in aim space) and touch sensors appended; left zero here -
                 # no palm pose (the hands use the aim pose) and no touch (the thumb rests)
                 # v21: the headset refresh rate, Hz, appended
@@ -42,7 +43,7 @@ O_DISPLAY_HZ = 452
 O_AIM_TO_GRIP = 380   # float[2][7]: the palm in each hand's aim frame (x y z qx qy qz qw)
 O_GRIP_VALID = 436    # uint32[2]
 MAGIC = 0x56464C4E
-VERSION = 22
+VERSION = 23
 O_POINTER = 456        # uint32[2]: 0 none, 1 the menu panel, 2 the pause panel
 O_POINTER_XY = 464     # float[2][2]: a fraction of the picture, x right, y down
 
