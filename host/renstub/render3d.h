@@ -270,6 +270,7 @@ void R3D_SetSkyCamCentre(int b);
 void R3D_SetSkyTrace(int n);
 void R3D_SetSkyParallax(int b);
 void R3D_SetMipOffsetUV(int b);
+void R3D_SetUVSpanLog(int b);
 void R3D_SetMipOffsetSky(int b);
 void R3D_SetWorldCull(int b);
 void R3D_SetTableCull(int b);

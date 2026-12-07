@@ -1773,7 +1773,10 @@ void XrVr::ApplyFits()
 	const int nGunHand = p->left_handed ? 0 : 1;
 
 	// Where this game's shots leave each gun, in the right hand's grip space:
-	// from the aim pose, along its forward (the shot follows the hand).
+	// from the PALM (the game starts every shot at the grip, GunPalmShift),
+	// along the aim pose's forward (the shot follows the hand). The aim pose's
+	// own origin sat several centimetres from the palm, so the range's line
+	// left from beside the gun instead of from it.
 	if (m_Hands[1].bGripValid && p->ngun > 0)
 	{
 		const XrPosef gi = PoseInv(m_Hands[1].aimToGrip);
@@ -1781,7 +1784,7 @@ void XrVr::ApplyFits()
 		const int n = p->ngun < GOF_GUNS ? (int)p->ngun : GOF_GUNS;
 		for (int i = 0; i < n; ++i)
 		{
-			p->gun[i].muzzle[0] = gi.position.x; p->gun[i].muzzle[1] = gi.position.y; p->gun[i].muzzle[2] = gi.position.z;
+			p->gun[i].muzzle[0] = 0.0f; p->gun[i].muzzle[1] = 0.0f; p->gun[i].muzzle[2] = 0.0f;
 			p->gun[i].shot[0] = fwd.x; p->gun[i].shot[1] = fwd.y; p->gun[i].shot[2] = fwd.z;
 		}
 	}

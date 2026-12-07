@@ -6254,6 +6254,7 @@ BOOL APIENTRY DllMain(HMODULE hSelf, DWORD nReason, LPVOID)
 		R3D_SetSkyTrace(CmdLineInt("StubSkyTrace", 0));
 		R3D_SetSkyParallax(CmdLineInt("StubSkyParallax", 1));
 		R3D_SetMipOffsetUV(CmdLineInt("StubMipOffsetUV", 1));
+		R3D_SetUVSpanLog(CmdLineInt("StubUVSpanLog", 0));
 		R3D_SetMipOffsetSky(CmdLineInt("StubMipOffsetSky", 0));
 		R3D_SetWorldCull(CmdLineInt("StubWorldCull", 2));
 		R3D_SetTableCull(CmdLineInt("StubTableCull", 0));

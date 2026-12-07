@@ -1548,6 +1548,7 @@ static void SetAlphaCut(float f)
 	// carry offset sky faces (TRAIN1, TERR1_DAY, BLUESKY, FLIGHT1, SNOW_HAZY),
 	// among them skies already confirmed in the headset. +StubMipOffsetSky 1.
 	int  g_bMipOffsetSky = 0;
+	int  g_bUVSpanLog = 0;
 	long g_nMipOffsetUV = 0;	// world polygons whose UVs took a mipmap offset
 	// Draw the untextured mesh in the BOX colour, not the untextured fallback.
 	// The fallback is the sky stand-in, so a character drew as sky-coloured
@@ -5854,6 +5855,35 @@ void R3D_BuildWorld(uint32_t pWorld)
 	}
 }
 
+// +StubUVSpanLog 1: for each texture with a mipmap offset, the widest span of
+// the level's own texel coordinates on one polygon, against the header size
+// and the size the offset gives. A picture the level built at the offset's size
+// spans that size; one built at the header size spans the header size.
+static void UVSpanProbe(const char* szName, float fW, float fH, uint32_t nShift, uint32_t po, uint32_t nv)
+{
+	if (!g_bUVSpanLog || !nShift || !szName || nv < 3 || nv > 256) return;
+	float u0 = 1e30f, u1 = -1e30f, v0 = 1e30f, v1 = -1e30f;
+	for (uint32_t t = 0; t < nv; ++t)
+	{
+		const float* q = (const float*)(uintptr_t)(po + kPolyVertList + t * kPolyVertStride + 4);
+		if (q[0] < u0) u0 = q[0];
+		if (q[0] > u1) u1 = q[0];
+		if (q[1] < v0) v0 = q[1];
+		if (q[1] > v1) v1 = q[1];
+	}
+	static std::map<std::string, std::pair<float, float>> s_Span;
+	static int s_nLines = 0;
+	auto& sp = s_Span[szName];
+	if ((u1 - u0 > sp.first * 1.05f + 0.5f || v1 - v0 > sp.second * 1.05f + 0.5f) && s_nLines < 800)
+	{
+		if (u1 - u0 > sp.first) sp.first = u1 - u0;
+		if (v1 - v0 > sp.second) sp.second = v1 - v0;
+		++s_nLines;
+		Log("  UVSPAN %s: header %.0fx%.0f, offset %u gives %.0fx%.0f; widest polygon span so far %.1f x %.1f",
+			szName, fW, fH, nShift, fW / (float)(1u << nShift), fH / (float)(1u << nShift), sp.first, sp.second);
+	}
+}
+
 static void R3D_BuildWorldInner(uint32_t pWorld)
 {
 	R3D_PHASE("building the world mesh");
@@ -6748,6 +6778,7 @@ static void R3D_BuildWorldInner(uint32_t pWorld)
 				// see DtxInfo::nUVShift.
 				if (g_bMipOffsetUV && (!bSkyModel || g_bMipOffsetSky) && g_Tex[nTexIdx].nUVShift)
 				{ fTW /= (float)(1u << g_Tex[nTexIdx].nUVShift); fTH /= (float)(1u << g_Tex[nTexIdx].nUVShift); ++g_nMipOffsetUV; }
+				UVSpanProbe(g_Tex[nTexIdx].szName, g_Tex[nTexIdx].fW, g_Tex[nTexIdx].fH, g_Tex[nTexIdx].nUVShift, po, nv);
 			}
 			else if (tx) bDims = TexDims(tx, &fTW, &fTH);
 
@@ -6856,6 +6887,7 @@ static void R3D_BuildWorldInner(uint32_t pWorld)
 							fTH = (float)di.nHeight;
 							if (g_bMipOffsetUV && (!bSkyModel || g_bMipOffsetSky) && di.nUVShift)
 							{ fTW /= (float)(1u << di.nUVShift); fTH /= (float)(1u << di.nUVShift); ++g_nMipOffsetUV; }
+							UVSpanProbe(sF.c_str(), (float)di.nWidth, (float)di.nHeight, di.nUVShift, po, nv);
 							bDims = true;
 							std::vector<uint32_t>&    key = bSkyModel ? skyKey
 													: (bTransModel ? transKey : bucketKey);
@@ -6923,6 +6955,7 @@ static void R3D_BuildWorldInner(uint32_t pWorld)
 						fTW = (float)de.nWidth; fTH = (float)de.nHeight;
 						if (g_bMipOffsetUV && (!bSkyModel || g_bMipOffsetSky) && de.nUVShift)
 						{ fTW /= (float)(1u << de.nUVShift); fTH /= (float)(1u << de.nUVShift); ++g_nMipOffsetUV; }
+						UVSpanProbe(szEng, (float)de.nWidth, (float)de.nHeight, de.nUVShift, po, nv);
 						bDims = true;
 						std::vector<uint32_t>&    key = bSkyModel ? skyKey
 												  : (bTransModel ? transKey : bucketKey);
@@ -15939,6 +15972,7 @@ int R3D_WorldBox(float* p6)
 }
 void R3D_SetMipOffsetUV(int b) { g_bMipOffsetUV = b; }
 void R3D_SetMipOffsetSky(int b) { g_bMipOffsetSky = b; }
+void R3D_SetUVSpanLog(int b) { g_bUVSpanLog = b; }
 void R3D_SetWorldCull(int b) { g_bWorldCull = b; }
 void R3D_SetTableCull(int b) { g_nTableCull = b; }
 void R3D_SetTableCullCycle(int n) { g_nTableCullCycle = n; }

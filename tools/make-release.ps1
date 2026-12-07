@@ -250,6 +250,10 @@ if (Test-Path -LiteralPath (Join-Path $Feat 'GameOrDieFeatures.json')) {
     foreach ($f in @('GameOrDieFeatures.dll', 'GameOrDieFeatures.json')) {
         Copy-Item -LiteralPath (Join-Path $Feat $f) -Destination $hostFeat -Force
     }
+    # The holster gear's mesh and textures: the layer loads holgear\ from beside
+    # its DLL and draws the belt on the Holodeck's training lane.
+    $gear = Join-Path $Feat 'holgear'
+    if (Test-Path -LiteralPath $gear) { Copy-Item -LiteralPath $gear -Destination $hostFeat -Recurse -Force }
     Write-Host ("  {0,-34} {1,10:N0} files   {2}" -f 'host\features\', 2, 'the Holodeck (Game Or Die Features layer)')
 } else {
     Write-Host '  (no features\ folder: this release has no Holodeck)' -ForegroundColor Yellow
