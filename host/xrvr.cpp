@@ -1772,14 +1772,16 @@ void XrVr::ApplyFits()
 	if (!p || !p->ready) return;
 	const int nGunHand = p->left_handed ? 0 : 1;
 
-	// Where this game's shots leave each gun, in the right hand's grip space:
+	// Where this game's shots leave each gun, in the GUN hand's grip space (the
+	// left hand's for a left-handed player: the right hand's aim-to-grip put a
+	// left-handed range line off the gun by the two hands' difference):
 	// from the PALM (the game starts every shot at the grip, GunPalmShift),
 	// along the aim pose's forward (the shot follows the hand). The aim pose's
 	// own origin sat several centimetres from the palm, so the range's line
 	// left from beside the gun instead of from it.
-	if (m_Hands[1].bGripValid && p->ngun > 0)
+	if (m_Hands[nGunHand].bGripValid && p->ngun > 0)
 	{
-		const XrPosef gi = PoseInv(m_Hands[1].aimToGrip);
+		const XrPosef gi = PoseInv(m_Hands[nGunHand].aimToGrip);
 		const XrVector3f fwd = QuatRotate(gi.orientation, XrVector3f{ 0.0f, 0.0f, -1.0f });
 		const int n = p->ngun < GOF_GUNS ? (int)p->ngun : GOF_GUNS;
 		for (int i = 0; i < n; ++i)

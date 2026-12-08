@@ -204,6 +204,9 @@ typedef struct gof_gun {
 #define GOF_PROP_EV_TRASH	7	/* a can has come into a bin (it stays there): a = the prop, b = which trash line (1 the file's first) */
 #define GOF_PROP_EV_HOME	8	/* back at its place: a = the prop */
 #define GOF_PROP_EV_HOOP	9	/* a can fell down through a hoop: a = the prop, b = which hoop line (1 the file's first) */
+#define GOF_PROP_EV_LIFT	10	/* the handset taken off its hook: a = the prop (the dial tone) */
+#define GOF_PROP_EV_EAR		11	/* the handset's ear end at an ear: a = the prop (once a raise) */
+#define GOF_PROP_EV_HANG	12	/* the handset back on its hook: a = the prop; hand -1 when it went back of itself */
 #define GOF_PROP_MODEL_LEN	24	/* a prop's model name, with its 0 */
 typedef struct gof_prop_ev {
 	gof_s32 kind, a, b;
@@ -692,11 +695,12 @@ typedef struct gof_signal {
 	volatile gof_s32 range_best;	/* layer: the best range score this visit */
 	/* Byte by the door (round 3, room_style 1): he floats beside the doorway, turned to the player.  The layer cues
 	 * him, byte_cue_seq counted up after byte_cue is written: 1 the room has built round the player (arrived), 2 the
-	 * player came near the door (again after walking off), 3 they stepped through it.  The game plays Byte's own line
+	 * player came near the door (again after walking off), 3 they stepped through it; 4 the disc lesson begins, 5 it is
+	 * done (range_lesson).  The game plays Byte's own line
 	 * for each.  His model: byte.gdm and byte.png in the level file's folder (gof_console.h, gof_console_parse_model:
 	 * metres, his middle at 0, +y up, +z his front, within 3 m), read at each room open; none there yet, a shape of
 	 * light. */
-	volatile gof_s32 byte_cue;	/* layer: 1 arrived, 2 near the door, 3 stepped through */
+	volatile gof_s32 byte_cue;	/* layer: 1 arrived, 2 near the door, 3 stepped through, 4 lesson begins, 5 lesson done */
 	volatile gof_s32 byte_cue_seq;	/* layer */
 	/* The Recognizer flyover (round 3, room_style 1): a skylight in the arena's ceiling, and every 40 to 90 s a
 	 * Recognizer passes over it, about 10 m above the roof, 13 s from first sight to gone.  flyover_seq is counted up
@@ -761,6 +765,9 @@ typedef struct gof_signal {
 	 * degrees, right hand down turns right) or a lean (15 cm); left stick up speeds up, down brakes; a turn costs 45%
 	 * of the speed; riding near the trail speeds it.  Its model: cycle.gdm and .png in the level file's folder (as
 	 * byte.gdm; on its wheels at 0, +y up, -z ahead, within 5 m); none there yet, a cycle of light. */
+	/* 4 Dec 2026, his word: the ride is cut (the layer's CYC_RIDE 0).  The cycle stands as a model; the layer still reads
+	 * cycle.gdm again within a second of each write (its time to 100 ns, and its size).  The lap_* fields stay, never
+	 * written. */
 	volatile gof_s32 lap_ms;	/* layer */
 	volatile gof_s32 lap_result;	/* layer: 1 a lap, 2 derezzed */
 	volatile gof_s32 lap_seq;	/* layer */
@@ -949,6 +956,13 @@ typedef struct gof_signal {
 	 * - A thing that meets something at 0.6 m/s or faster knocks (GOF_PROP_EV_KNOCK, b = how hard, 100 at 6 m/s);
 	 *   prop_kind says what each prop is, for the sound.  A hand holding a prop is never stopped by the room's
 	 *   solid things, and takes nothing else.
+	 * - handset (his pick 5 Dec 2026, "Lift and listen"): the pay phone's handset, one.  Taken as a can is, it sits
+	 *   in the fist (its ear end, the model's +y end, toward the thumb).  Off its hook it says so (GOF_PROP_EV_LIFT,
+	 *   after GOF_PROP_EV_TAKE); its ear end within 12 cm of either ear is GOF_PROP_EV_EAR, once a raise (25 cm
+	 *   from both before the next).  Let go with its middle within 8 cm of its hook it is hung up
+	 *   (GOF_PROP_EV_HANG).  Let go anywhere else it dangles on its cord (GOF_PROP_EV_LET_GO) and is hung up a
+	 *   second later (GOF_PROP_EV_HANG, hand -1).  Pulled 25 cm farther than its cord goes, it leaves the hand.
+	 *   The layer draws the cord, from where it leaves the phone to the model's -y end.
 	 * - hold: the first one given for a kind serves every prop of that kind.
 	 * - disc: read and kept, not drawn yet (the next drop).
 	 * prop_ev is a ring of the last GOF_PROP_EVS things that happened: event n (counted from 1) is
@@ -968,7 +982,7 @@ typedef struct gof_signal {
 	volatile gof_s32 juke_lit;				/* game: bit k-1 lights button k's lamp */
 	volatile gof_s32 prop_held[2];				/* layer: the prop in the left, the right hand; 0 none */
 	volatile gof_s32 prop_n;				/* layer: props read, 0 none */
-	volatile gof_s32 prop_kind[GOF_PROP_MAX];		/* layer: what prop k+1 is: 1 token, 2 disc, 3 can, 4 static, 5 the jukebox; 0 none */
+	volatile gof_s32 prop_kind[GOF_PROP_MAX];		/* layer: what prop k+1 is: 1 token, 2 disc, 3 can, 4 static, 5 the jukebox, 6 the handset; 0 none */
 	gof_pose prop_held_pose[2];				/* layer: the held prop's model frame, the game's projection layer's space */
 	char prop_held_model[2][GOF_PROP_MODEL_LEN];		/* layer: its model's name, "" none */
 	volatile gof_s32 prop_held_own;				/* game: 1 it draws a prop that is in a hand */
@@ -981,6 +995,27 @@ typedef struct gof_signal {
 	 * back the frame its controls are let go. */
 	float arcade_ctl_box[GOF_ARCADE_CABS][2][6];			/* game */
 	volatile gof_s32 arcade_ctl_own;				/* game: 1 it draws the played cabinet's controls in those boxes */
+	/* The disc lesson (Tron 2.0 VR's ask for his words, 4 Dec 2026: a little tutorial at the firing range "teaching
+	 * people how to throw and catch physically before it unlocks the other firing range activities").  With range_disc
+	 * and range_lesson 1, while range_lesson_done is not 1 the range's tiles (round[]) and its free play wait: a sign by
+	 * the lane says START HERE / Learn to throw and catch, and each tile says FINISH THE DISC LESSON FIRST and starts
+	 * nothing.  In the lane the lesson runs a step at a time on a board with a check for each: THROW (2 throws that
+	 * leave the hand, one close cutout), CATCH (3 catches), HIT (3 cutouts hit, three standing).  Nothing comes alive or
+	 * shoots while it runs.  At the end "LESSON DONE: THE RANGE IS OPEN", the tiles flash and open, and the layer writes
+	 * range_lesson_done 1.  range_lesson_step is the step on (0 not begun, 1 throw, 2 catch, 3 hit, 4 done) and
+	 * range_lesson_seq is counted up after it is written: as the lesson begins and as each step is checked off, the
+	 * last with step 4 and range_lesson_done already 1 (save it then, and play the chime).  The game writes
+	 * range_lesson_done from its save at each room open; progress short of the end is not kept past the room.  byte_cue
+	 * 4 as the lesson begins, 5 as it is done. */
+	volatile gof_s32 range_lesson;		/* game: 1 this disc range opens only after the lesson */
+	volatile gof_s32 range_lesson_done;	/* game from its save at room open; the layer writes 1 as the lesson ends */
+	volatile gof_s32 range_lesson_step;	/* layer: 0 not begun, 1 throw, 2 catch, 3 hit, 4 done */
+	volatile gof_s32 range_lesson_seq;	/* layer: counted up after range_lesson_step is written */
+	/* Seated play in the room (Tron 2.0 VR's player, 8 Dec 2026: the console's Seated lever changed nothing in the
+	 * Holodeck).  room_seated 1: the layer lifts the room's view, hands and all, so a seated head stands at a standing
+	 * eye height (GOF_SEATED_EYE), measured when it is set and as the room opens; 0: the real height.  Written by the
+	 * game every frame, from its own Seated setting. */
+	volatile gof_s32 room_seated;	/* game: 1 seated play */
 } gof_signal;
 
 #define GOF_ROOM_NAME	"Holodeck"	/* the house's name for the room, everywhere a player reads it */
