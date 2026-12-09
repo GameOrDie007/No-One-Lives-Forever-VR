@@ -39,6 +39,8 @@ bool VRB_Poll(VRB_LogFn pfnLog);
 
 // The host has written within the last second.
 bool VRB_Live();
+// The adapter the host's runtime requires (v24), once the host has written it.
+bool VRB_HostAdapter(int32_t* pLo, int32_t* pHi);
 
 // The host frame counter (one per xrWaitFrame); false with no block.
 bool VRB_HostFrame(uint32_t* pOut);

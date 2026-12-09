@@ -19,6 +19,8 @@
 #include "mirror.h"
 #include "hostlog.h"
 #include "VRShared.h"
+#include <stddef.h>
+static_assert(offsetof(VRSharedState, nHostLuidValid) == 536, "the v24 tail moved: tools/fakehost.py writes 536");
 
 #include <dxgi1_2.h>
 #include <winrt/base.h>
@@ -467,6 +469,17 @@ int main(int argc, char** argv)
 	com_ptr<ID3D11DeviceContext> context;
 	com_ptr<ID3D11Device> device = CreateDeviceOnAdapter(xr.RequiredAdapter(), context);
 	if (!device) { ReleaseSharedBlock(); TellPlayerAndCloseGame(0); return 1; }
+	// The game's renderer opens its device on this adapter (v24): a laptop
+	// left the game on its integrated GPU and the headset stayed black.
+	if (g_pShared && g_pShared->nVersion >= 24)
+	{
+		const LUID l = xr.RequiredAdapter();
+		g_pShared->nHostLuidLo = (int32_t)l.LowPart;
+		g_pShared->nHostLuidHi = (int32_t)l.HighPart;
+		MemoryBarrier();
+		g_pShared->nHostLuidValid = 1;
+		Msg("adapter %08X:%08X published for the game's renderer", (unsigned)l.HighPart, (unsigned)l.LowPart);
+	}
 
 	if (!xr.CreateSession(device.get())) { ReleaseSharedBlock(); TellPlayerAndCloseGame(0); return 1; }
 

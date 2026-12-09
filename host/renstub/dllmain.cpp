@@ -810,17 +810,87 @@ namespace
 		D3D_FEATURE_LEVEL nLevel = (D3D_FEATURE_LEVEL)0;
 		const D3D_DRIVER_TYPE kTypes[2] = { D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP };
 
+		// THE HEADSET'S GPU. On a laptop with an integrated and a discrete GPU,
+		// Windows put this process on the integrated one while the headset's
+		// runtime needed the discrete one; the eye texture cannot be shared
+		// across adapters and the headset showed black (a player's 3080 Ti
+		// laptop, 1.4.4). The host publishes the runtime's adapter before the
+		// game starts; open the device on it. Waits up to 8 s for a host that is
+		// still starting; with no host (flat play) the default stands.
+		IDXGIAdapter1* pHeadsetAdapter = nullptr;
+		{
+			int32_t nLo = 0, nHi = 0;
+			bool bHave = false;
+			const DWORD dwUntil = GetTickCount() + 8000;
+			bool bHost = false;
+			for (;;)
+			{
+				if (VRB_Poll(Log)) bHost = true;
+				if (bHost && VRB_HostAdapter(&nLo, &nHi)) { bHave = true; break; }
+				if (!bHost && GetTickCount() + 6000 > dwUntil) break;	// no host block after 2 s: flat
+				if ((int)(GetTickCount() - dwUntil) >= 0) break;
+				Sleep(50);
+			}
+			if (bHave && nLo == 0 && nHi == 0)
+				Log("  device: the host names no adapter - the default");
+			else if (bHave)
+			{
+				IDXGIFactory1* pF = nullptr;
+				if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&pF)) && pF)
+				{
+					for (UINT a = 0; ; ++a)
+					{
+						IDXGIAdapter1* pA = nullptr;
+						if (pF->EnumAdapters1(a, &pA) == DXGI_ERROR_NOT_FOUND) break;
+						DXGI_ADAPTER_DESC1 d{};
+						if (pA && SUCCEEDED(pA->GetDesc1(&d)) &&
+							(int32_t)d.AdapterLuid.LowPart == nLo && (int32_t)d.AdapterLuid.HighPart == nHi)
+						{
+							pHeadsetAdapter = pA;
+							char szName[128] = {};
+							WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, szName, sizeof(szName) - 1, nullptr, nullptr);
+							Log("  device: the headset's adapter is '%s' (%08X:%08X) - opening the device on it",
+								szName, (unsigned)nHi, (unsigned)nLo);
+							break;
+						}
+						if (pA) pA->Release();
+					}
+					pF->Release();
+				}
+				if (!pHeadsetAdapter)
+					Log("  device: the host's adapter %08X:%08X is not in this process's list - the default stands",
+						(unsigned)nHi, (unsigned)nLo);
+			}
+			else
+				Log("  device: %s - the default adapter", bHost ? "the host never said which adapter the headset uses"
+														   : "no VR host - flat");
+		}
+
 		for (int i = 0; i < 2; ++i)
 		{
 			const UINT nFlags = g_bD3DDebug ? D3D11_CREATE_DEVICE_DEBUG : 0;
+			const bool bOnAdapter = (i == 0 && pHeadsetAdapter != nullptr);
 			const HRESULT hr = D3D11CreateDeviceAndSwapChain(
-				nullptr, kTypes[i], nullptr, nFlags, nullptr, 0, D3D11_SDK_VERSION,
+				bOnAdapter ? pHeadsetAdapter : nullptr, bOnAdapter ? D3D_DRIVER_TYPE_UNKNOWN : kTypes[i],
+				nullptr, nFlags, nullptr, 0, D3D11_SDK_VERSION,
 				&sd, &g_pSwap, &g_pDev, &nLevel, &g_pCtx);
 			Log("  device: D3D11CreateDeviceAndSwapChain(%s) hr=%08X",
-				i == 0 ? "HARDWARE" : "WARP", (unsigned)hr);
+				bOnAdapter ? "HEADSET ADAPTER" : i == 0 ? "HARDWARE" : "WARP", (unsigned)hr);
 			if (SUCCEEDED(hr)) break;
 			g_pSwap = nullptr; g_pDev = nullptr; g_pCtx = nullptr;
+			if (bOnAdapter)
+			{
+				// The headset's adapter refused: the old default rather than nothing.
+				pHeadsetAdapter->Release(); pHeadsetAdapter = nullptr;
+				const HRESULT hr2 = D3D11CreateDeviceAndSwapChain(
+					nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, nFlags, nullptr, 0, D3D11_SDK_VERSION,
+					&sd, &g_pSwap, &g_pDev, &nLevel, &g_pCtx);
+				Log("  device: D3D11CreateDeviceAndSwapChain(HARDWARE, after the headset's refused) hr=%08X", (unsigned)hr2);
+				if (SUCCEEDED(hr2)) break;
+				g_pSwap = nullptr; g_pDev = nullptr; g_pCtx = nullptr;
+			}
 		}
+		if (pHeadsetAdapter) { pHeadsetAdapter->Release(); pHeadsetAdapter = nullptr; }
 		if (!g_pDev || !g_pSwap) { Log("  device: NOT CREATED."); return false; }
 		Log("  device: created, feature level %X", (unsigned)nLevel);
 

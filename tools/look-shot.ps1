@@ -13,6 +13,7 @@
 
 param(
     [double]  $Hz = 0,                # fake headset refresh rate (fakehost --hz and --display-hz)
+    [string]  $AdapterLuid = '',      # HIGH:LOW hex: the fake host names this adapter as the headset's (v24)
     [string]  $Look   = '0,0,0',      # yaw,pitch,roll in degrees
     [string]  $Out    = 'logs\look.png',
     [string]  $World  = '',           # empty = quick-load the save instead
@@ -209,6 +210,7 @@ $fakeArgs = @(('"' + (Join-Path $PSScriptRoot 'fakehost.py') + '"'))
 if ($Sweep) { }                      # no --static: fakehost sweeps by itself
 else        { $fakeArgs += @('--static', $Look) }
 if ($Hz -gt 0) { $fakeArgs += @('--hz', "$Hz", '--display-hz', "$Hz") }
+if ($AdapterLuid) { $fakeArgs += @('--adapter-luid', $AdapterLuid) }
 if ($Ipd -ge 0) { $fakeArgs += @('--ipd', "$Ipd") }
 if ($EyeFov)   { $fakeArgs += @('--eye-fov', $EyeFov) }
 if ($RHand)    { $fakeArgs += @('--rhand', $RHand) }

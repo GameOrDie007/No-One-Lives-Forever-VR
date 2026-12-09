@@ -6,7 +6,10 @@
 
 // The contract, from the client tree. One copy, as VRShared.h's own header
 // comment insists - the host includes it the same way.
+#include <stddef.h>
 #include "VRShared.h"
+#include <stddef.h>
+static_assert(offsetof(VRSharedState, nHostLuidValid) == 536, "the v24 tail moved: tools/fakehost.py writes 536");
 
 namespace
 {
@@ -123,6 +126,18 @@ bool VRB_Poll(VRB_LogFn pfnLog)
 	if (Log) Log("  VRB: attached to %s, version %u, %zu bytes mapped"
 				 " (this build's struct is %zu)",
 				 VRSHARED_NAME, pS->nVersion, g_nMapped, sizeof(VRSharedState));
+	return true;
+}
+
+bool VRB_HostAdapter(int32_t* pLo, int32_t* pHi)
+{
+	if (!g_pBlock || g_nVersion < 24) return false;
+	if (g_nMapped < offsetof(VRSharedState, nHostLuidValid) + sizeof(uint32_t)) return false;
+	if (g_pBlock->nHostLuidValid == 2) { *pLo = 0; *pHi = 0; return true; }	// a host with no adapter to name (the desk's fake host)
+	if (g_pBlock->nHostLuidValid != 1) return false;
+	MemoryBarrier();
+	*pLo = g_pBlock->nHostLuidLo;
+	*pHi = g_pBlock->nHostLuidHi;
 	return true;
 }
 

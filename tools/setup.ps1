@@ -65,7 +65,7 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Product = 'No One Lives Forever VR'
 $ProductFile = 'No One Lives Forever VR'
-$Version = '1.4.4'
+$Version = '1.4.5'
 
 $Title = 'No One Lives Forever VR'
 $GameName = 'No One Lives Forever'

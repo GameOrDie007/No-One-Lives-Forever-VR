@@ -43,7 +43,8 @@ O_DISPLAY_HZ = 452
 O_AIM_TO_GRIP = 380   # float[2][7]: the palm in each hand's aim frame (x y z qx qy qz qw)
 O_GRIP_VALID = 436    # uint32[2]
 MAGIC = 0x56464C4E
-VERSION = 23
+VERSION = 24
+O_HOST_LUID_VALID = 536   # v24: 1 the LUID at 528/532 is the headset's adapter, 2 none named (this fake host)
 O_POINTER = 456        # uint32[2]: 0 none, 1 the menu panel, 2 the pause panel
 O_POINTER_XY = 464     # float[2][2]: a fraction of the picture, x right, y down
 
@@ -301,6 +302,8 @@ def main():
                     help="with --pointer: the right trigger pulled for 0.3 s at this time")
     ap.add_argument("--display-hz", type=float, default=90.0, metavar="HZ",
                     help="the headset refresh rate to report (the game tells the player above 95)")
+    ap.add_argument("--adapter-luid", default="",
+                    help="v24: HIGH:LOW (hex) of the adapter to name as the headset's; empty names none")
     ap.add_argument("--version", type=int, default=VERSION,
                     help="wire version to advertise; 9 is the 13 August client")
     # A HEADSET'S OWN FIELD, SYMMETRIC: half-angles in degrees, horizontal and
@@ -524,6 +527,13 @@ def main():
             put_f(O_HANDS + h * H_STRIDE + H_GRIP, 1.0)
         print("fake host: both GRIPS squeezed")
 
+    if version >= 24:
+        if args.adapter_luid:
+            hi, lo = (int(x, 16) for x in args.adapter_luid.split(":"))
+            struct.pack_into("<iiI", buf, O_HOST_LUID_VALID - 8, ctypes.c_int32(lo).value, ctypes.c_int32(hi).value, 1)
+            print("fake host: naming adapter %08X:%08X as the headset's" % (hi, lo))
+        else:
+            struct.pack_into("<I", buf, O_HOST_LUID_VALID, 2)
     print("fake host: block published, %d bytes, version %d" % (SIZE, version))
     if stick is not None:
         print("fake host: LEFT STICK held at (%.2f, %.2f), both hands active"
