@@ -4039,6 +4039,35 @@ extern "C" __declspec(dllexport) void __cdecl R3D_PublishMenuEye(float fNdc)
 	R2D_SetMenuParallax(fNdc);
 }
 
+// GAME OR DIE OPTIONS' PICTURE. The house menu is painted by the client as a
+// whole picture, into a surface of its own, and the client SDK can only write
+// a surface a pixel at a time (SetPixel). This hands over the surface's own
+// pixels, 32 bits each, B G R A in memory; R2D_SurfaceChanged says they were
+// rewritten, so the texture held for it is uploaded again at its next blit.
+// Both return 0 for a surface that is not one of ours.
+extern "C" __declspec(dllexport) int __cdecl R2D_SurfacePixels(void* hClientSurface, void** ppBits, int* pnPitch, int* pnW, int* pnH)
+{
+	RenderGuard _renderGuard;
+	const void* pKey = nullptr; const void* pBits = nullptr;
+	int nPitch = 0, nW = 0, nH = 0;
+	if (!Stub_SurfaceBits(hClientSurface, &pKey, &pBits, &nPitch, &nW, &nH)) return 0;
+	if (ppBits)  *ppBits  = const_cast<void*>(pBits);
+	if (pnPitch) *pnPitch = nPitch;
+	if (pnW)     *pnW     = nW;
+	if (pnH)     *pnH     = nH;
+	return 1;
+}
+
+extern "C" __declspec(dllexport) int __cdecl R2D_SurfaceChanged(void* hClientSurface)
+{
+	RenderGuard _renderGuard;
+	const void* pKey = nullptr; const void* pBits = nullptr;
+	int nPitch = 0, nW = 0, nH = 0;
+	if (!Stub_SurfaceBits(hClientSurface, &pKey, &pBits, &nPitch, &nW, &nH)) return 0;
+	R2D_Invalidate(pKey);
+	return 1;
+}
+
 extern "C" __declspec(dllexport) void __cdecl R3D_PublishFolder2D(int bFolder)
 {
 	RenderGuard _renderGuard;

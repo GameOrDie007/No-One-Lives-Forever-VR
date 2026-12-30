@@ -29,3 +29,5 @@ R3D_SetScopeObserver
     R3D_ForgetObject
     R2D_PointerToCanvas
     R2D_SetHudFollow
+    R2D_SurfacePixels
+    R2D_SurfaceChanged

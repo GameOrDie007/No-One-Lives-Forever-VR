@@ -1,4 +1,4 @@
-# Captures the GAME WINDOW's client area - by handle, not by fixed screen
+﻿# Captures the GAME WINDOW's client area - by handle, not by fixed screen
 # coordinates - and says what colour it is.
 #
 # shot.ps1 grabs a fixed rectangle of the primary display and assumes the game
@@ -18,6 +18,7 @@
 param(
     [string]$Out = '',
     [switch]$NoMove,
+    [switch]$NoFocus,     # leave the focus where it is (an off-desk run)
     # THE SIZE THE GAME WAS ASKED FOR. When Windows virtualises the game's
     # window (the display went to 150% at 05:10 on 9 September and every
     # capture came back 3840x2076 for a 2560x1384 render), the capture is
@@ -77,8 +78,10 @@ if (-not $NoMove) {
     # SWP_NOSIZE | SWP_NOZORDER = 0x0001 | 0x0004
     [void][Win]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, 0, 0, 0x0005)
 }
-[void][Win]::BringWindowToTop($h)
-[void][Win]::SetForegroundWindow($h)
+if (-not $NoFocus) {
+    [void][Win]::BringWindowToTop($h)
+    [void][Win]::SetForegroundWindow($h)
+}
 Start-Sleep -Milliseconds 400
 
 $rc = New-Object Win+RECT

@@ -15,6 +15,9 @@ param(
     [double]  $Hz = 0,                # fake headset refresh rate (fakehost --hz and --display-hz)
     [string]  $AdapterLuid = '',      # HIGH:LOW hex: the fake host names this adapter as the headset's (v24)
     [string]  $Look   = '0,0,0',      # yaw,pitch,roll in degrees
+    # KEEP THE GAME OFF HIS DESKTOP (house rule 8 Dec 2026): the window is held far off
+    # screen for the whole run and the picture is taken without moving or focusing it.
+    [switch]  $OffDesk,
     [string]  $Out    = 'logs\look.png',
     [string]  $World  = '',           # empty = quick-load the save instead
     [int]     $Wait   = 18,
@@ -347,6 +350,10 @@ $env:SDL_WINDOWS_DPI_AWARENESS = 'system'
 $p = Start-Process -FilePath (Join-Path $Game 'lithtech.exe') -ArgumentList $a `
                    -WorkingDirectory $Game -PassThru
 $null = $p.Handle    # held now, or ExitCode reads empty once the process is gone
+if ($OffDesk) {
+    Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',
+        (Join-Path $PSScriptRoot 'keep-offdesk.ps1'),'-ProcessId',$p.Id) | Out-Null
+}
 for ($s = 0; $s -lt $Wait; $s++) {
     Start-Sleep -Seconds 1
     if ($StealFocusAt -gt 0 -and $s -eq $StealFocusAt -and -not $p.HasExited) {
@@ -422,11 +429,11 @@ if (-not $p.HasExited) {
     # A FAILED GRAB MUST NOT SKIP THE CLEAN-UP BELOW. A minimized window made
     # window-shot throw, and the game and the fake host were left running.
     try {
-        & (Join-Path $PSScriptRoot 'window-shot.ps1') -Out (Join-Path $Root $Out) -Width $ResW -Height $ResH |
+        & (Join-Path $PSScriptRoot 'window-shot.ps1') -Out (Join-Path $Root $Out) -Width $ResW -Height $ResH -NoMove:$OffDesk -NoFocus:$OffDesk |
             ForEach-Object { Write-Host ("    " + $_) -ForegroundColor DarkGray }
         for ($n = 2; $n -le $Shots -and -not $p.HasExited; $n++) {
             Start-Sleep -Milliseconds $ShotGapMs
-            & (Join-Path $PSScriptRoot 'window-shot.ps1') -Out ((Join-Path $Root $Out) -replace '\.png$', "-$n.png") -Width $ResW -Height $ResH |
+            & (Join-Path $PSScriptRoot 'window-shot.ps1') -Out ((Join-Path $Root $Out) -replace '\.png$', "-$n.png") -Width $ResW -Height $ResH -NoMove:$OffDesk -NoFocus:$OffDesk |
                 ForEach-Object { Write-Host ("    " + $_) -ForegroundColor DarkGray }
         }
     } catch { Write-Host "    window grab failed: $_" -ForegroundColor Yellow }

@@ -13765,7 +13765,7 @@ void R3D_DrawWorld(const float* pPos, const float* pQuat,
 				// scope or a mirror), lit by the light where the hand is.
 				if (g_pHands && g_pHands->nRuns && GetTickCount() - g_nHandsTick < 500)
 				{
-					for (uint32_t hr = 0; hr < g_pHands->nRuns && hr < 2; ++hr)
+					for (uint32_t hr = 0; hr < g_pHands->nRuns && hr < VRHANDS_MAX_RUNS; ++hr)
 					{
 						const VRHandRun& run = g_pHands->runs[hr];
 						if (run.nStart + run.nCount > g_pHands->nVerts || nv + run.nCount > nMaxV) continue;
@@ -19419,7 +19419,7 @@ extern "C" void __cdecl R3D_PublishHands(const VRHandsFrame* p)
 	RenderGuard _renderGuard;
 	if (!p || IsBadReadPtr(p, offsetof(VRHandsFrame, verts))) return;
 	if (p->nMagic != VRHANDS_MAGIC || p->nVersion != VRHANDS_VERSION) return;
-	if (p->nRuns > 2 || p->nVerts > VRHANDS_MAX_VERTS) return;
+	if (p->nRuns > VRHANDS_MAX_RUNS || p->nVerts > VRHANDS_MAX_VERTS) return;
 	if (!g_pHands) g_pHands = new VRHandsFrame();
 	memcpy(g_pHands, p, offsetof(VRHandsFrame, verts));
 	if (p->nVerts)

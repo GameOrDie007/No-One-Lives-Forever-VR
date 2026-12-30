@@ -42,7 +42,7 @@ the original. To play on the monitor on purpose, use
 
 The desktop shows a steady view from your right eye while you play, for
 streaming or recording: it follows your turns but not the small movements of
-your head, and keeps the horizon level (VR Options > Screen and Aim > Steady desktop
+your head, and keeps the horizon level (Game Or Die > Graphics > Steady desktop
 view turns it off for the plain eye). Alt-tab freely: the game keeps running
 in the headset. Alt+Enter turns that view into an ordinary window you can move
 and resize, and back to full screen; the game remembers which you chose.
@@ -99,7 +99,7 @@ Right hand aims and fires; the gun sits where your controller is.
 | right stick up | next ammo type, and a gadget's second mode |
 | hold left stick click | the mission objectives |
 | left stick click, in the menu | photo mode: hides the menu so you can look around the paused world; a trigger saves a picture to the Screenshots folder; click again to bring the menu back |
-| hold the Meta button | recenter (also VR Options > Recenter) |
+| hold the Meta button | recenter (also Game Or Die > VR > Recenter) |
 
 **On the Steam Frame** the left controller has a D-pad instead of X and Y, so
 the buttons are laid out like a gamepad:
@@ -120,7 +120,7 @@ the D-pad moves the selection, A picks and B goes back. Or point: hold the grip
 on your gun hand, and a dot shows where your hand points on the menu; pull the
 trigger to pick what it is on.
 
-**Change any button: VR Options > Controls.** Each controller keeps
+**Change any button: Game Or Die > Controls > Buttons.** Each controller keeps
 its own map, and the page shows the one in your hands. A button only ever does
 one job, so to swap two actions set one of them to (none) first. Reset to
 defaults puts everything back. Pushing the right stick up or down can
@@ -140,7 +140,7 @@ bring your other hand to the gun and hold its grip, and a second hand appears on
 the pistol's grip. While it is there, that grip does not make you run. It is
 for the look and feel only; aiming is the same either way.
 
-**Left-handed? VR Options > Hands and Weapons > Leftorium (left-handed)** swaps the hands: the gun
+**Left-handed? Game Or Die > Hands and Weapons > Left-handed (the Leftorium)** swaps the hands: the gun
 and its trigger go in your left hand (drawn as a left-handed gun), the
 flashlight in your right, and the hand buttons above swap sides with them. The
 sticks stay where they are (move on the left, turn on the right) unless you
@@ -173,73 +173,75 @@ called out and kept in the Game Tome's diary.
 
 ## Options
 
-**Options** in the headset is short: VR Options first, then Game,
-Performance and Sound. Display, Controls (keyboard, mouse and joystick),
-Interface and Jukebox are behind **Show advanced options**. Open Options from
-the pause menu or the main menu.
+**Game Or Die** on the main menu and the pause menu opens Game Or Die
+Options, the big settings on short pages. Move with the stick, change a
+setting with left and right or A, and B goes back; hold the right grip to
+point and click instead.
+
+- **VR:** Recenter, smooth or snap turning and the turn speed, which way
+  forward goes when you walk (where your body faces, where you look, or your
+  off hand), the comfort vignette, room-scale (walk around your room and Cate
+  walks with you; walls stop her), Crouch for real, and Fine-tuning.
+- **Hands and Weapons:** Holsters (Off, Hip or Shoulder rig), Manual reload,
+  the Leftorium (left-handed play), Cate's hands (her own gloved hands on your
+  controllers, curled round the gun you hold), two hands on long guns, Swing
+  to hit, the wrist display, and the Holodeck, where you fit the hands and
+  each gun to your own controllers and try them on a firing range.
+- **Graphics:** Resolution (a percentage of your headset's own; lower it if
+  an older graphics card cannot hold the frame rate), the refresh rate,
+  anti-aliasing, where the HUD sits, the menu's size, and the desktop view
+  for streams and recordings.
+- **Controls:** which button does what (see Controls above), vibration,
+  swap sticks, and steering with both grips.
+- **Sound:** effects and music volume.
+- **Game Tome:** the manual as a book in your off hand. Turn pages with your
+  main hand, write notes with it, and close it with B, Y or Menu. Your notes
+  are kept in the `GameTome` folder, and Setup brings them over when you
+  update.
+- **Game:** autosaves, Physical or Buttons, paintball, the update check,
+  Discord and the Stream Deck.
 
 **Physical or Buttons?** Before your first new game the headset asks how you
 want to play. Physical draws from holsters on your body, reloads by hand,
 swings to punch, crouches when you crouch, and shows a wrist display and
-the ammo on the gun; Buttons keeps everything on the controller buttons. Change it any time on VR Options > Physical Play.
+the ammo on the gun; Buttons keeps everything on the controller buttons.
+Every button keeps working either way. Change it any time on Game Or Die >
+Game.
 
-**Game Tome.** The pause menu's Game Tome row opens the manual as a book
-in your off hand: turn pages with your main hand, write notes with it, and
-close it with B, Y or Menu. Your notes are kept in the `GameTome` folder, and
-Setup brings them over when you update.
+**Holsters:** with Hip, grip at your gun-side hip for the pistol and at your
+other hip for a magazine. With Shoulder rig, the pistol is under your
+off-side arm and the magazines under your gun arm. Either way the long gun
+is over your gun-side shoulder, the current gadget at your chest, and the
+coin and lipsticks at the front of your belt. Grip at a holster again to put
+the weapon back.
 
-**VR Options** has Recenter and a row for each of these pages:
+**Options > VR Fine-Tuning** has the smaller settings, a page each:
 
-- **Turning and Moving:** snap or smooth turning, turn speed, swap sticks,
-  Walk direction (Body, Head or Off hand: which way the stick's forward
-  goes), Analog walking (how far you push the stick sets your speed),
-  steering with both grips.
-- **Your Body:** Show body and See yourself in mirrors (both on), head
-  bob, Crouch for real, and Room-scale with Wall fade (both on): walk around
-  your room and Cate walks with you, and walls stop her. Put your head into a
-  wall and the view goes dark until you step back.
-- **Hands and Weapons:** the Leftorium (left-handed play), whether the gun
-  follows your hand, the gun's size, how far it follows your hand, weapon sway,
-  controller rumble and its strength, the gun's position in your hand (forward,
-  up and sideways, on every gun), and Cate's hands (on by default): her own gloved hands on your
-  controllers, curled round the gun you hold, in the gloves of the outfit she
-  is wearing (Setup makes those from your copy of the game).
-- **Physical Play:** use the game with your body. The first row sets them all
-  at once (Buttons or Physical); every button way keeps working either way.
-  - **Holsters on the body:** grip at your gun-side hip for the pistol, over
-    your gun-side shoulder for the long gun, at your chest for the current
-    gadget, at the front of your belt for the coin and lipsticks. Grip at a
-    holster again to put the weapon back. Holster height moves them all.
-  - **Manual reload:** the reload button drops the clip; grip at the pouch on
-    your other hip and bring the new clip to the gun. You see the clip in your
-    hand until it goes in.
-  - **Rack the slide:** with Manual reload, a gun you fired empty takes its
-    new clip with the slide back. Grip the top of the gun with your other hand
-    and pull it back, and it fires again. The slide moves with your hand.
-  - **Swing to hit:** a fast punch lands. As in the original game, only a blow
-    to the head of someone who has not seen you takes them down.
-  - **Wrist display:** health and armor on the open end of your off-hand
-    glove's cuff; turn the cuff toward you to read it.
-  - **Ammo on the gun:** the rounds in the clip and the rounds left, on the
-    open end of your gun hand's cuff. It turns red when the clip is empty.
-  - **Glasses to your eyes:** Cate's sunglasses (camera, mine detector,
-    infrared) go on when you raise them to your eyes, and stay on when you
-    lower your hand; the trigger then takes photos. Bring your hand back to your
-    eyes and squeeze the grip to take them off.
-  - **Throw by hand:** with the coin or a lipstick, hold the trigger, swing and
-    let go. It flies the way your hand was moving, as hard as you threw it.
-  - **Two hands on long guns:** with a rifle, SMG or shotgun, grip its front
-    with your other hand and it aims from hand to hand, steadier. Open your
-    hand to go back to one.
-- **Screen and Aim:** the aim dot and its size, VR captions, large menu text,
-  the steady observer view, and Resolution: how sharp the world is, as a
-  percentage of your headset's own resolution (100 by default). It applies the
-  next time you start the game; lower it if an older graphics card cannot hold
-  90 fps.
-- **Controls:** which button does what (see Controls above).
+- **Your Body:** show body, see yourself in mirrors, wall fade (put your head
+  into a wall and the view goes dark until you step back), head bob, and
+  Cate's gloves.
+- **Physical Play:** holster height, rack the slide (with Manual reload, a
+  gun fired empty needs its slide pulled), ammo on the gun, glasses to your
+  eyes (Cate's sunglasses go on when you raise them to your eyes), throw by
+  hand (the coin and lipsticks fly the way your hand was moving), gun weight,
+  reload hints and dropped magazines.
+- **Reaching:** pass the gun between hands, grab from a distance, catch
+  grenades, doors and switches by hand, climb ladders by hand, and swim with
+  your arms.
+- **Aiming and the Gun:** whether the gun follows your hand, its size, its
+  position in your hand (forward, up and sideways, on every gun), how far it
+  follows your hand, and weapon sway.
+- **Sticks and Triggers:** trigger pull, the stick's dead zone and full
+  speed, and Analog walking (how far you push the stick sets your speed).
+- **HUD and Menu Screen:** the aim dot and its size, VR captions, large menu
+  text, damage from the side, the menu's distance, the status readout and
+  the stats.
+- **Online:** [VR] in your name, kill callouts, and the match on a table
+  when you die or pause.
 
 **On an omnidirectional treadmill** (Omni One, KAT Walk and the like), set
-**Walk direction** to Head and turn Analog walking on. Forward then
+**Walk toward** to where you look (Game Or Die > VR) and turn Analog
+walking on (VR Fine-Tuning > Sticks and Triggers). Forward then
 follows wherever you face, turning your body turns you in the game, and your
 pace sets your speed: walk slowly to creep, speed up to run. The right stick
 still turns you if you want it to.
@@ -264,8 +266,7 @@ and SteamVR headsets such as the Steam Frame.
 
 - Faster headsets: by default the game runs at 90 frames a second and asks
   the headset for 90 Hz where its software allows it. To play at 120 or
-  144 Hz, turn on VR Options > Screen and Aim > **Match headset refresh rate**
-  (applies next start). Jumps then go a few centimetres higher; everything
+  144 Hz, pick it on Game Or Die > Graphics > **Refresh rate**. Jumps then go a few centimetres higher; everything
   else keeps its speed.
 - The game has not been played end to end in VR. Individual missions have.
 - The controls are mapped for Meta Quest (Touch) controllers, which is what

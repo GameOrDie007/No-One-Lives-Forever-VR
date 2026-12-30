@@ -1,4 +1,4 @@
-# ---------------------------------------------------------------------------
+﻿# ---------------------------------------------------------------------------
 # make-release.ps1 - build the archive somebody else can actually install.
 #
 # The whole risk of shipping a game mod sits in two places: what ends up in the
@@ -121,6 +121,8 @@ $Ship = @(
     @{ from = 'art\gdh\nolf_grips.txt'; to = 'game\gdh\nolf_grips.txt'; what = 'her grip on each gun and the flashlight, shaped in the Hold Editor' },
     @{ from = 'art\gdh\cate_glove.tga';  to = 'game\gdh\cate_glove.tga';  what = 'our painted glove for her hands' },
     @{ from = 'art\gdh\glove_detail.tga'; to = 'game\gdh\glove_detail.tga'; what = 'the glove''s creases, laid over her outfits'' gloves at setup (from the CC0 base, ours)' },
+    @{ from = 'art\gdh\holgear_rig.gdm'; to = 'game\gdh\holgear_rig.gdm'; what = 'the shoulder rig''s holster and magazine pouch (Game Or Die Features, ours)' },
+    @{ from = 'art\gdh\holgear_rig.tga'; to = 'game\gdh\holgear_rig.tga'; what = 'the shoulder rig''s tan leather, its light baked in' },
     @{ from = 'host\gdh_setup.exe';      to = 'tools\gdh_setup.exe';      what = 'makes her outfits'' own gloves at setup, from the player''s own game files (Game Or Die Hands, ours)' },
     @{ from = 'tools\crashtools\stackdump32.exe'; to = 'tools\crashtools\stackdump32.exe'; what = 'the freeze snapshot: when the game stops answering for 3 s, the VR host has it write where every thread is stuck into the log folder (ours)' },
     @{ from = 'game\SDL2.dll';         to = 'game\SDL2.dll';           what = 'SDL2 - the client DLL imports it and retail has none' },
